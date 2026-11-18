@@ -23,6 +23,7 @@ from src.training.constraints import ConstraintManager
 from src.training.loss import (
   CONSTRAINT_METRICS,
   METRIC_BAO,
+  METRIC_ENERGY,
   METRIC_EXPAND,
   METRIC_KAPPA_RHO_0,
   METRIC_LOSS,
@@ -33,7 +34,6 @@ from src.training.loss import (
   METRIC_SN,
   METRIC_SN_COVER,
   METRIC_SPATIAL,
-  METRIC_WEC,
   augmented_lagrangian_penalty,
   get_bao_loss,
   get_cmb_loss,
@@ -52,9 +52,9 @@ from src.training.selection import (
   RAW_CONTRACTION_FRACTION,
   RAW_COVER_SQ,
   RAW_EFE_REL_SQ,
+  RAW_ENERGY_REL_SQ,
   RAW_GRADIENT_SQ,
   RAW_SHEAR_FRACTION,
-  RAW_WEC_REL_SQ,
   cmb_point_ratios,
   efe_point_ratios,
   selection_score,
@@ -62,10 +62,11 @@ from src.training.selection import (
 )
 
 # Starting penalty weight per constraint, which is also its floor. The CMB
-# violations are fractions of order 1. The WEC violation, max(0, -R), is
-# unbounded, so it starts lower.
+# violations are fractions of order 1. The energy-condition violation, a sum
+# of curvature hinges (see energy_condition_violation), is unbounded, so it
+# starts lower.
 START_WEIGHTS = {
-  METRIC_WEC: 10.0,
+  METRIC_ENERGY: 10.0,
   METRIC_EXPAND: START_W,
   METRIC_SHEAR: START_W,
   METRIC_SPATIAL: START_W,
@@ -75,7 +76,7 @@ CSV_FIELDNAMES = [
   "step",
   METRIC_LOSS,
   METRIC_PHYS,
-  METRIC_WEC,
+  METRIC_ENERGY,
   METRIC_EXPAND,
   METRIC_SHEAR,
   METRIC_SPATIAL,
@@ -143,7 +144,7 @@ def _training_state(
     score=score,
     score_terms=score_terms,
     constraints=ConstraintStates(
-      wec=constraints[METRIC_WEC].to_state(),
+      energy=constraints[METRIC_ENERGY].to_state(),
       expand=constraints[METRIC_EXPAND].to_state(),
       shear=constraints[METRIC_SHEAR].to_state(),
       spatial=constraints[METRIC_SPATIAL].to_state(),
@@ -270,23 +271,23 @@ def train_model(
       # redundant AD evaluations.
       kappa_rho_0_today, omega_m_today = model.get_cosmology_today()
 
-      # 1. Physics Loss (EFE residuals & WEC penalties)
+      # 1. Physics Loss (EFE residuals & energy-condition penalties)
       v_efe_loss = jax.vmap(
         lambda c: get_efe_loss(model, c, kappa_rho_0_today[0])
       )
-      l_phys_raw_vals, l_wec_raw_vals, w_4d_vals, efe_diagnostics = v_efe_loss(
-        coords
+      l_phys_raw_vals, energy_violations, w_4d_vals, efe_diagnostics = (
+        v_efe_loss(coords)
       )
 
-      # The 4D Spatial Curriculum weights the EFE residual point-wise; the WEC
-      # penalty sits outside it.
+      # The 4D Spatial Curriculum weights the EFE residual point-wise; the
+      # energy-condition penalty sits outside it.
       total_phys = physics_loss(
         l_phys_raw_vals,
-        l_wec_raw_vals,
+        energy_violations,
         w_4d_vals,
         w_efe,
-        lambdas["l_wec"],
-        w_penalties["l_wec"],
+        lambdas["l_energy"],
+        w_penalties["l_energy"],
       )
 
       # 1.5 CMB Boundary Penalties (Deep Past)
@@ -311,7 +312,7 @@ def train_model(
 
       # Means for logging and lambda update
       l_phys = jnp.mean(l_phys_raw_vals)
-      l_wec = jnp.mean(l_wec_raw_vals)
+      l_energy = jnp.mean(energy_violations)
       mean_w_spatial = jnp.mean(w_4d_vals)
 
       # 2. Data Loss (Supernova chi-squared)
@@ -324,7 +325,7 @@ def train_model(
       shear_fraction, contraction_fraction, gradient_sq = jax.vmap(
         lambda c: cmb_point_ratios(model, c)
       )(coords_cmb)
-      efe_rel_sq, wec_rel_sq = efe_point_ratios(efe_diagnostics)
+      efe_rel_sq, energy_rel_sq = efe_point_ratios(efe_diagnostics)
 
       # 3. BAO Loss (3D Chi-squared)
       l_bao = jax.lax.cond(
@@ -334,7 +335,8 @@ def train_model(
         operand=None,
       )
 
-      # Total Loss combines the physics loss (spatially weighted EFE + AL WEC)
+      # Total Loss combines the physics loss (spatially weighted EFE + AL
+      # energy conditions)
       # with the global data losses and CMB constraints.
       total_loss = (
         total_phys
@@ -346,7 +348,7 @@ def train_model(
       return total_loss, {
         METRIC_LOSS: total_loss,
         METRIC_PHYS: l_phys,
-        METRIC_WEC: l_wec,
+        METRIC_ENERGY: l_energy,
         METRIC_EXPAND: l_expand,
         METRIC_SHEAR: l_shear,
         METRIC_SPATIAL: l_spatial_cmb,
@@ -361,7 +363,7 @@ def train_model(
         RAW_CONTRACTION_FRACTION: jnp.mean(contraction_fraction),
         RAW_GRADIENT_SQ: jnp.mean(gradient_sq),
         RAW_EFE_REL_SQ: jnp.mean(efe_rel_sq),
-        RAW_WEC_REL_SQ: jnp.mean(wec_rel_sq),
+        RAW_ENERGY_REL_SQ: jnp.mean(energy_rel_sq),
       }
 
     (loss, metrics), grads = eqx.filter_value_and_grad(loss_fn, has_aux=True)(
@@ -400,7 +402,7 @@ def train_model(
 
     saved = state.constraints
     for k, saved_state in (
-      (METRIC_WEC, saved.wec),
+      (METRIC_ENERGY, saved.energy),
       (METRIC_EXPAND, saved.expand),
       (METRIC_SHEAR, saved.shear),
       (METRIC_SPATIAL, saved.spatial),
@@ -466,7 +468,7 @@ def train_model(
         contraction_fraction=float(metrics[RAW_CONTRACTION_FRACTION]),
         gradient_sq=float(metrics[RAW_GRADIENT_SQ]),
         efe_rel_sq=float(metrics[RAW_EFE_REL_SQ]),
-        wec_rel_sq=float(metrics[RAW_WEC_REL_SQ]),
+        energy_rel_sq=float(metrics[RAW_ENERGY_REL_SQ]),
       )
       current_score = selection_score(score_terms)
 
@@ -500,7 +502,7 @@ def train_model(
             "step": current_step,
             METRIC_LOSS: f"{current_loss:.6e}",
             METRIC_PHYS: f"{float(metrics[METRIC_PHYS]):.6e}",
-            METRIC_WEC: f"{float(metrics[METRIC_WEC]):.6e}",
+            METRIC_ENERGY: f"{float(metrics[METRIC_ENERGY]):.6e}",
             METRIC_EXPAND: f"{float(metrics[METRIC_EXPAND]):.6e}",
             METRIC_SHEAR: f"{float(metrics[METRIC_SHEAR]):.6e}",
             METRIC_SPATIAL: f"{float(metrics[METRIC_SPATIAL]):.6e}",

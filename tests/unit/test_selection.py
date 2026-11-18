@@ -6,15 +6,15 @@ from src.training.selection import (
   CMB_ACCURACY,
   SCORE_TERMS,
   SIGMA_EFE,
-  SIGMA_WEC,
+  SIGMA_ENERGY,
   SIGMA_Z,
   TERM_EFE,
+  TERM_ENERGY,
   TERM_EXPAND,
   TERM_HOMOGENEITY,
   TERM_SHEAR,
   TERM_SN,
   TERM_SN_COVER,
-  TERM_WEC,
   cmb_point_ratios,
   efe_point_ratios,
   selection_score,
@@ -87,29 +87,29 @@ def test_minkowski_scores_zero_on_the_cmb_conditions():
 
 
 def test_efe_point_ratios_are_relative_to_the_matter_term():
-  efe, wec = efe_point_ratios(
+  efe, energy = efe_point_ratios(
     EfeDiagnostics(
       residual_sq=jnp.array(4e-4),
       kappa_rho=jnp.array(0.1),
-      ricci_scalar=jnp.array(-0.002),
+      energy_violation=jnp.array(0.002),
     )
   )
 
   assert jnp.allclose(efe, 4e-4 / 0.1**2)
-  assert jnp.allclose(wec, (0.002 / 0.1) ** 2)
+  assert jnp.allclose(energy, (0.002 / 0.1) ** 2)
 
 
 def test_efe_point_ratios_vacuum_scores_zero():
-  efe, wec = efe_point_ratios(
+  efe, energy = efe_point_ratios(
     EfeDiagnostics(
       residual_sq=jnp.array(0.0),
       kappa_rho=jnp.array(0.0),
-      ricci_scalar=jnp.array(0.0),
+      energy_violation=jnp.array(0.0),
     )
   )
 
   assert efe == 0.0
-  assert wec == 0.0
+  assert energy == 0.0
 
 
 def test_selection_terms_are_in_accuracy_units():
@@ -120,7 +120,7 @@ def test_selection_terms_are_in_accuracy_units():
     contraction_fraction=4 * CMB_ACCURACY**2,
     gradient_sq=9 * CMB_ACCURACY**2,
     efe_rel_sq=SIGMA_EFE**2,
-    wec_rel_sq=0.25 * SIGMA_WEC**2,
+    energy_rel_sq=0.25 * SIGMA_ENERGY**2,
   )
 
   assert set(terms) == set(SCORE_TERMS)
@@ -130,7 +130,7 @@ def test_selection_terms_are_in_accuracy_units():
   assert terms[TERM_EXPAND] == pytest.approx(4.0)
   assert terms[TERM_HOMOGENEITY] == pytest.approx(9.0)
   assert terms[TERM_EFE] == pytest.approx(1.0)
-  assert terms[TERM_WEC] == pytest.approx(0.25)
+  assert terms[TERM_ENERGY] == pytest.approx(0.25)
 
 
 def test_selection_score_is_the_sum_of_terms():
@@ -147,7 +147,7 @@ def test_lower_score_wins_whichever_terms_differ():
     shear_fraction=0.0,
     contraction_fraction=0.0,
     gradient_sq=0.0,
-    wec_rel_sq=0.0,
+    energy_rel_sq=0.0,
   )
   good_fit = selection_terms(l_sn=0.9, efe_rel_sq=SIGMA_EFE**2 * 10, **base)
   good_physics = selection_terms(l_sn=1.1, efe_rel_sq=SIGMA_EFE**2, **base)

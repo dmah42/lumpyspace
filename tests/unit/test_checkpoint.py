@@ -28,7 +28,7 @@ def _state(step: int, score: float) -> TrainingState:
     score=score,
     score_terms={name: float(i) for i, name in enumerate(SCORE_TERMS)},
     constraints=ConstraintStates(
-      wec=constraint_state,
+      energy=constraint_state,
       expand=constraint_state,
       shear=constraint_state,
       spatial=constraint_state,

@@ -16,12 +16,12 @@ from src.training.loss import CMB_ACCURACY, EfeDiagnostics, cmb_fractions
 
 # Redshift scatter from peculiar velocities (~300 km/s).
 SIGMA_Z = 1e-3
-# The field equations and the weak energy condition must hold to 1% of the
+# The field equations and the energy conditions must hold to 1% of the
 # local matter term: an order of magnitude below the ~10% density effects that
 # inhomogeneous alternatives to Lambda predict, so an effect of that size
 # cannot be confused with an unbalanced equation.
 SIGMA_EFE = 1e-2
-SIGMA_WEC = 1e-2
+SIGMA_ENERGY = 1e-2
 
 # Small-denominator floor, matching get_efe_loss. Vacuum has kappa rho = 0,
 # and with this floor it scores zero on the field-equation and energy
@@ -36,7 +36,7 @@ RAW_SHEAR_FRACTION = "shear_fraction"
 RAW_CONTRACTION_FRACTION = "contraction_fraction"
 RAW_GRADIENT_SQ = "gradient_sq"
 RAW_EFE_REL_SQ = "efe_rel_sq"
-RAW_WEC_REL_SQ = "wec_rel_sq"
+RAW_ENERGY_REL_SQ = "energy_rel_sq"
 
 # Score terms, in accuracy units.
 TERM_SN = "sn"
@@ -45,7 +45,7 @@ TERM_SHEAR = "shear"
 TERM_EXPAND = "expand"
 TERM_HOMOGENEITY = "homogeneity"
 TERM_EFE = "efe"
-TERM_WEC = "wec"
+TERM_ENERGY = "energy"
 SCORE_TERMS = (
   TERM_SN,
   TERM_SN_COVER,
@@ -53,7 +53,7 @@ SCORE_TERMS = (
   TERM_EXPAND,
   TERM_HOMOGENEITY,
   TERM_EFE,
-  TERM_WEC,
+  TERM_ENERGY,
 )
 
 
@@ -74,13 +74,14 @@ def efe_point_ratios(
   diagnostics: EfeDiagnostics,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
   """
-  Field-equation residual and weak-energy-condition violation relative to the
-  local matter term: (residual / kappa rho)^2 and (max(0, -R) / kappa rho)^2.
+  Field-equation residual and energy-condition violation relative to the
+  local matter term: (residual / kappa rho)^2 and
+  (energy_condition_violation / kappa rho)^2.
   """
   kappa_rho = jnp.maximum(diagnostics.kappa_rho, _DENOM_FLOOR)
   efe = diagnostics.residual_sq / kappa_rho**2
-  wec = (jnp.maximum(0.0, -diagnostics.ricci_scalar) / kappa_rho) ** 2
-  return efe, wec
+  energy = (diagnostics.energy_violation / kappa_rho) ** 2
+  return efe, energy
 
 
 def selection_terms(
@@ -90,7 +91,7 @@ def selection_terms(
   contraction_fraction: float,
   gradient_sq: float,
   efe_rel_sq: float,
-  wec_rel_sq: float,
+  energy_rel_sq: float,
 ) -> dict[str, float]:
   """Converts the per-step raw means into accuracy units."""
   cmb_var = CMB_ACCURACY**2
@@ -101,7 +102,7 @@ def selection_terms(
     TERM_EXPAND: contraction_fraction / cmb_var,
     TERM_HOMOGENEITY: gradient_sq / cmb_var,
     TERM_EFE: efe_rel_sq / SIGMA_EFE**2,
-    TERM_WEC: wec_rel_sq / SIGMA_WEC**2,
+    TERM_ENERGY: energy_rel_sq / SIGMA_ENERGY**2,
   }
 
 

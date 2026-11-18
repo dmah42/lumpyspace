@@ -5,9 +5,11 @@ Unit tests for the loss functions.
 import jax
 import jax.numpy as jnp
 
+from src.core.tensors import get_ricci_tensor
 from src.training.loss import (
   apply_spatial_weight,
   augmented_lagrangian_penalty,
+  energy_condition_violation,
   get_bao_loss,
   get_data_loss,
   get_efe_loss,
@@ -88,21 +90,23 @@ def test_efe_loss_minkowski():
   coords = jnp.array([0.5, 0.0, 0.0, 0.0])
 
   kappa_rho_0_arr, _ = metric_fn.get_cosmology_today()
-  efe_loss, wec_penalty, w_4d, diagnostics = get_efe_loss(
+  efe_loss, energy_violation, w_4d, diagnostics = get_efe_loss(
     metric_fn, coords, kappa_rho_0_arr[0]
   )
 
   assert not jnp.isnan(efe_loss), "EFE loss returned NaN."
-  assert not jnp.isnan(wec_penalty), "WEC penalty returned NaN."
+  assert not jnp.isnan(
+    energy_violation
+  ), "Energy-condition violation returned NaN."
   # Since Minkowski is flat and physical density is 0, expected EFE loss is 0
-  # and WEC is 0.
+  # and the energy-condition violation is 0.
   assert jnp.allclose(efe_loss, 0.0, atol=1e-6)
-  assert jnp.allclose(wec_penalty, 0.0, atol=1e-6)
+  assert jnp.allclose(energy_violation, 0.0, atol=1e-6)
   # The selection-score diagnostics see the same vacuum: no residual, no
   # matter, no curvature.
   assert jnp.allclose(diagnostics.residual_sq, 0.0, atol=1e-6)
   assert jnp.allclose(diagnostics.kappa_rho, 0.0, atol=1e-6)
-  assert jnp.allclose(diagnostics.ricci_scalar, 0.0, atol=1e-6)
+  assert jnp.allclose(diagnostics.energy_violation, 0.0, atol=1e-6)
 
 
 def test_data_loss_computation():
@@ -153,7 +157,7 @@ def test_augmented_lagrangian_loss():
 
   # Simulated component losses
   l_phys = jnp.array(0.1)
-  l_wec = jnp.array(0.05)
+  l_energy = jnp.array(0.05)
   l_sn = jnp.array(0.5)
   l_bao = jnp.array(0.2)
 
@@ -163,16 +167,16 @@ def test_augmented_lagrangian_loss():
   w_bao = 0.5
 
   # AL parameters
-  lambda_wec = jnp.array(0.2)
-  w_wec = jnp.array(5.0)
+  lambda_energy = jnp.array(0.2)
+  w_energy = jnp.array(5.0)
 
   # Hand-computed expected total loss
   expected_loss = (
     w_efe * l_phys
     + w_sn * l_sn
     + w_bao * l_bao
-    + lambda_wec * l_wec
-    + 0.5 * w_wec * (l_wec**2)
+    + lambda_energy * l_energy
+    + 0.5 * w_energy * (l_energy**2)
   )
 
   # Let's perform the same computation
@@ -180,8 +184,8 @@ def test_augmented_lagrangian_loss():
     w_efe * l_phys
     + w_sn * l_sn
     + w_bao * l_bao
-    + lambda_wec * l_wec
-    + 0.5 * w_wec * (l_wec**2)
+    + lambda_energy * l_energy
+    + 0.5 * w_energy * (l_energy**2)
   )
 
   assert jnp.allclose(total_loss, expected_loss, atol=1e-8)
@@ -197,7 +201,8 @@ def test_efe_loss_negative_curvature(monkeypatch):
   # Mock get_ricci_tensor to return a tensor that results in a negative Ricci
   # scalar. Minkowski metric has g = diag(-1, 1, 1, 1). If r_mu_nu has
   # components diag(0.5, -0.5, -0.5, -0.5), then:
-  # R = g^mn r_mn = -0.5 - 0.5 - 0.5 - 0.5 = -2.0.
+  # R = g^mn r_mn = -0.5 - 0.5 - 0.5 - 0.5 = -2.0, and with u = (1, 0, 0, 0)
+  # the strong term R_00 = 0.5 is satisfied, so only the trace term counts.
   import src.training.loss
 
   def mock_ricci_tensor(metric_fn, coords):
@@ -216,16 +221,17 @@ def test_efe_loss_negative_curvature(monkeypatch):
   coords = jnp.array([1.0, 0.0, 0.0, 0.0])
   kappa_rho_0 = 0.1
 
-  _, wec_penalty, _, _ = get_efe_loss(metric_fn, coords, kappa_rho_0)
+  _, energy_violation, _, _ = get_efe_loss(metric_fn, coords, kappa_rho_0)
 
   # For R = -2.0, the linear penalty raw is 2.0.
-  assert jnp.allclose(wec_penalty, 2.0, atol=1e-6)
+  assert jnp.allclose(energy_violation, 2.0, atol=1e-6)
 
 
 def test_efe_loss_positivity(monkeypatch):
   """
   Verifies that get_efe_loss always returns strictly non-negative raw residuals
-  and WEC penalties, even when the spatial weight W is extremely negative.
+  and energy-condition penalties, even when the spatial weight W is
+  extremely negative.
   This ensures that the AL multiplier and telemetry only receive valid data.
   """
   import src.training.loss
@@ -249,14 +255,16 @@ def test_efe_loss_positivity(monkeypatch):
   coords = jnp.array([1.0, 0.0, 0.0, 0.0])
   kappa_rho_0 = 0.1
 
-  raw_residual_loss, wec_penalty_raw, _, _ = get_efe_loss(
+  raw_residual_loss, energy_violation, _, _ = get_efe_loss(
     metric_fn, coords, kappa_rho_0
   )
 
   # The raw returned values must NEVER be negative, as they are fed to the AL
   # constraint and telemetry logger.
   assert raw_residual_loss >= 0.0, "Raw residual loss must be non-negative!"
-  assert wec_penalty_raw >= 0.0, "Raw WEC penalty must be non-negative!"
+  assert (
+    energy_violation >= 0.0
+  ), "The energy-condition violation must be non-negative!"
 
 
 def test_efe_loss_comoving_dust_with_shift(monkeypatch):
@@ -291,12 +299,12 @@ def test_efe_loss_comoving_dust_with_shift(monkeypatch):
   coords = jnp.array([0.0, 0.0, 0.0, 0.0])
   kappa_rho_0 = 0.5
 
-  raw_residual_loss, wec_penalty_raw, _, _ = get_efe_loss(
+  raw_residual_loss, energy_violation, _, _ = get_efe_loss(
     metric_fn, coords, kappa_rho_0
   )
 
   assert not jnp.isnan(raw_residual_loss)
-  assert not jnp.isnan(wec_penalty_raw)
+  assert not jnp.isnan(energy_violation)
   assert raw_residual_loss > 0.0
 
 
@@ -367,12 +375,12 @@ def test_efe_loss_handles_collapsing_lapse(monkeypatch):
   coords = jnp.array([0.0, 0.0, 0.0, 0.0])
   kappa_rho_0 = 0.5
 
-  raw_residual_loss, wec_penalty_raw, _, _ = get_efe_loss(
+  raw_residual_loss, energy_violation, _, _ = get_efe_loss(
     metric_fn, coords, kappa_rho_0
   )
 
   assert jnp.isfinite(raw_residual_loss)
-  assert jnp.isfinite(wec_penalty_raw)
+  assert jnp.isfinite(energy_violation)
 
 
 def test_augmented_lagrangian_penalty():
@@ -385,52 +393,124 @@ def test_augmented_lagrangian_penalty():
 
 def _physics_inputs():
   efe = jnp.array([1e-3, 4e-3, 2e-3])
-  wec = jnp.array([0.0, 0.3, 1.2])
-  return efe, wec
+  energy = jnp.array([0.0, 0.3, 1.2])
+  return efe, energy
 
 
 def test_physics_loss_weights_only_the_efe_residual():
-  efe, wec = _physics_inputs()
+  efe, energy = _physics_inputs()
   spatial = jnp.array([0.5, -1.0, 2.0])
   lam, w = jnp.array(4.0), jnp.array(10.0)
 
-  loss = physics_loss(efe, wec, spatial, 2.0, lam, w)
+  loss = physics_loss(efe, energy, spatial, 2.0, lam, w)
 
   expected = jnp.mean(apply_spatial_weight(2.0 * efe, spatial)) + jnp.mean(
-    augmented_lagrangian_penalty(wec, lam, w)
+    augmented_lagrangian_penalty(energy, lam, w)
   )
   assert jnp.allclose(loss, expected)
 
 
-def test_physics_loss_wec_term_ignores_the_spatial_weight():
-  # The WEC penalty sits outside the weighting: changing W changes the loss
-  # only through the EFE term, and the WEC gradient does not depend on W.
-  efe, wec = _physics_inputs()
+def test_physics_loss_energy_term_ignores_the_spatial_weight():
+  # The energy-condition penalty sits outside the weighting: changing W
+  # changes the loss only through the EFE term, and the energy-condition
+  # gradient does not depend on W.
+  efe, energy = _physics_inputs()
   lam, w = jnp.array(4.0), jnp.array(10.0)
   low = jnp.zeros(3)
   high = jnp.full(3, 5.0)
 
-  def wec_part(spatial):
-    return physics_loss(efe, wec, spatial, 2.0, lam, w) - jnp.mean(
+  def energy_part(spatial):
+    return physics_loss(efe, energy, spatial, 2.0, lam, w) - jnp.mean(
       apply_spatial_weight(2.0 * efe, spatial)
     )
 
-  assert jnp.allclose(wec_part(low), wec_part(high))
+  assert jnp.allclose(energy_part(low), energy_part(high))
 
-  def grad_wec(spatial):
-    return jax.grad(lambda c: physics_loss(efe, c, spatial, 2.0, lam, w))(wec)
+  def grad_energy(spatial):
+    return jax.grad(lambda c: physics_loss(efe, c, spatial, 2.0, lam, w))(
+      energy
+    )
 
-  assert jnp.allclose(grad_wec(low), grad_wec(high))
+  assert jnp.allclose(grad_energy(low), grad_energy(high))
 
 
-def test_physics_loss_wec_multiplier_acts_in_full():
+def test_physics_loss_energy_multiplier_acts_in_full():
   # Raising lambda raises the loss by exactly mean(delta_lambda * c), with no
   # spatial weight in the way.
-  efe, wec = _physics_inputs()
+  efe, energy = _physics_inputs()
   spatial = jnp.full(3, 4.0)
   w = jnp.array(10.0)
 
-  base = physics_loss(efe, wec, spatial, 2.0, jnp.array(1.0), w)
-  raised = physics_loss(efe, wec, spatial, 2.0, jnp.array(1001.0), w)
+  base = physics_loss(efe, energy, spatial, 2.0, jnp.array(1.0), w)
+  raised = physics_loss(efe, energy, spatial, 2.0, jnp.array(1001.0), w)
 
-  assert jnp.allclose(raised - base, 1000.0 * jnp.mean(wec))
+  assert jnp.allclose(raised - base, 1000.0 * jnp.mean(energy))
+
+
+def _energy_violation(metric_fn, coords):
+  g = metric_fn(coords)
+  r_mu_nu = get_ricci_tensor(metric_fn, coords)
+  r_scalar = jnp.einsum("mn,mn->", jnp.linalg.inv(g), r_mu_nu)
+  return energy_condition_violation(g, r_mu_nu, r_scalar)
+
+
+def test_energy_conditions_hold_for_einstein_de_sitter_dust():
+  # a = t^(2/3): R_mu_nu u^mu u^nu = 2 / (3 t^2) and R = 4 / (3 t^2), both
+  # positive, as for any dust that satisfies the field equations.
+  def eds(coords):
+    a = coords[0] ** (2.0 / 3.0)
+    return jnp.diag(jnp.array([-1.0, a**2, a**2, a**2]))
+
+  violation = _energy_violation(eds, jnp.array([1.0, 0.1, -0.2, 0.3]))
+
+  assert jnp.allclose(violation, 0.0, atol=1e-10)
+
+
+def test_de_sitter_breaks_the_strong_condition_with_r_positive():
+  # a = exp(H t): R = 12 H^2 passes the trace term, and
+  # R_mu_nu u^mu u^nu = -3 H^2 gives a violation of 3 H^2.
+  h = 0.5
+
+  def de_sitter(coords):
+    a = jnp.exp(h * coords[0])
+    return jnp.diag(jnp.array([-1.0, a**2, a**2, a**2]))
+
+  violation = _energy_violation(de_sitter, jnp.array([0.3, 0.1, 0.2, -0.1]))
+
+  assert jnp.allclose(violation, 3.0 * h**2, atol=1e-10)
+
+
+def test_lapse_maximum_breaks_the_strong_condition_with_r_positive():
+  # Static, flat spatial part, N = exp(-k r^2). At the origin
+  # R_mu_nu u^mu u^nu = D^2 N / N = -6 k, and R = -2 D^2 N / N = 12 k passes
+  # the trace term: a gravitational-redshift hill R >= 0 cannot see.
+  k = 0.3
+
+  def lapse_hill(coords):
+    n = jnp.exp(-k * jnp.sum(coords[1:] ** 2))
+    return jnp.diag(jnp.array([-(n**2), 1.0, 1.0, 1.0]))
+
+  violation = _energy_violation(lapse_hill, jnp.array([1.0, 0.0, 0.0, 0.0]))
+
+  assert jnp.allclose(violation, 6.0 * k, atol=1e-10)
+
+
+def test_efe_loss_returns_the_energy_condition_violation():
+  # De Sitter through get_efe_loss: the loss and the selection diagnostics
+  # carry the same violation, 3 H^2.
+  h = 0.5
+
+  class DeSitter:
+    def __call__(self, coords):
+      a = jnp.exp(h * coords[0])
+      return jnp.diag(jnp.array([-1.0, a**2, a**2, a**2]))
+
+    def get_spatial_weight(self, coords):
+      return jnp.array([0.0])
+
+  _, violation, _, diagnostics = get_efe_loss(
+    DeSitter(), jnp.array([0.3, 0.1, 0.2, -0.1]), 0.1
+  )
+
+  assert jnp.allclose(violation, 3.0 * h**2, atol=1e-10)
+  assert jnp.allclose(diagnostics.energy_violation, violation)

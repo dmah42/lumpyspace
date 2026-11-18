@@ -773,7 +773,7 @@ for shear.
     | Shear | CMB boundary | $\sigma^2 / (H^2 + \sigma^2 + H_{floor}^2)$ | $[0, 1)$ | $10^{-10}$ |
     | Expansion | CMB boundary | $\sum_i \max(0, -H_i)^2 / (\sum_i H_i^2 + H_{floor}^2)$ | $[0, 1]$ | $10^{-10}$ |
     | Homogeneity | CMB boundary | $\sqrt{\sum_k \sum_{\mu\nu} (\partial_k g_{\mu\nu})^2}$ | $\ge 0$ | $10^{-5}$ |
-    | WEC | EFE points | $\max(0, -R)$ | $\ge 0$ | $0$ |
+    | Energy conditions | EFE points | $\max(0, -R_{\mu\nu} u^\mu u^\nu) + \max(0, -R)$ (Task 4.17) | $\ge 0$ | $0$ |
     | Expansion band | observer, $t = 1$ | $\max(0, H_{lo} - H_{obs})/H_{lo} + \max(0, H_{obs} - H_{hi})/H_{hi}$ | $\ge 0$ | $0$ |
 
     - Shear and expansion: $f \approx (\sigma/H)^2$ and the squared
@@ -922,7 +922,8 @@ for shear.
     success criterion below fails on this point. Task 4.15 changes the
     homogeneity term's scale, so the diagnosis follows it.
   - **Sequencing:** stage one, then WEC outside the spatial weighting, then
-    Tasks 4.15 and 4.16 together, then the expansion band.
+    Tasks 4.15 and 4.16 together, then the energy conditions of the comoving
+    matter (Task 4.17), then the expansion band.
     - Stage one: the violation measures, starting state, scheduler bounds
       and score terms for the four existing constraints, with a run to
       confirm that starting at $w_0$ trains stably. The case for a real
@@ -935,9 +936,13 @@ for shear.
       from the ray bundle (Task 4.16), on one fresh run. Until both land,
       the supernova term compares the data with a coordinate distance, so
       no run's metric can be read as a fit to the data.
+    - The energy conditions of the comoving matter (Task 4.17), on a fresh
+      run. They close the gravitational-redshift route the run with Tasks
+      4.15 and 4.16 took, and show whether the supernovae then choose
+      expansion.
     - The expansion band joins the set on the same mechanism. Its edges are
-      fixed by local measurements. Landing it after Tasks 4.15 and 4.16
-      shows what the supernovae alone do to $H_{obs}$.
+      fixed by local measurements. Landing it last shows what the
+      supernovae and the energy conditions do to $H_{obs}$ without it.
   - **Success Criterion:** every constraint carries force from step 0;
     $H_{obs}$ enters $[0.200, 0.267]$; the CMB shear and expansion fractions
     fall towards tolerance without any weight reaching `MAX_W`; `l_sn` holds
@@ -1007,7 +1012,7 @@ for shear.
     from the observer, which is more expansion since that point and is
     constrained by the supernova redshifts. Whether the logged EFE and the
     unweighted residual fall together shows whether that pull is material,
-    and Task 4.17 acts on the result.
+    and Task 4.18 acts on the result.
   - **Tests:** $\det h = 1$ at $(1, 0, 0, 0)$ for a randomly initialised
     model; scaling the raw network's spatial block by any $c$ leaves the
     returned metric unchanged; an FLRW metric with $a(1) \neq 1$ is returned
@@ -1103,7 +1108,76 @@ for shear.
   - **Success Criterion:** the three tests pass, and `l_sn` is computed from
     the area distance in training.
 
-- **Task 4.17: Scale-Independent Residual Weighting [FUTURE, conditional]**
+- **Task 4.17: Energy Conditions of the Comoving Matter [COMPLETED]**
+  - **Goal:** the energy-condition constraint tests conditions that dust
+    satisfies, evaluated for the comoving matter, so a stress the model's
+    matter cannot supply carries the constraint's price.
+  - **Problem:** the constraint tests $R \ge 0$ (blog post 2). For dust,
+    $T = -\rho$ and the trace of the field equations gives $R = \kappa\rho$,
+    so $R \ge 0$ is $\rho \ge 0$ only where the field equations hold. Where
+    they do not, the curvature carries an effective stress-energy
+    $G_{\mu\nu} / \kappa$. For the comoving 4-velocity $u$, with $\rho$ the
+    density and $p$ the mean pressure of that stress-energy:
+    - $G_{\mu\nu} u^\mu u^\nu = \kappa\rho$;
+    - $R_{\mu\nu} u^\mu u^\nu = \tfrac{\kappa}{2}(\rho + 3p)$, the strong
+      energy condition, which is the focusing term in Raychaudhuri's
+      equation;
+    - $R = \kappa(\rho - 3p)$.
+
+    A negative pressure raises $R$, so $R \ge 0$ cannot register it. In a
+    static metric $D^2 N = N R_{\mu\nu} u^\mu u^\nu$, with $D^2$ the
+    Laplacian of the spatial metric: a lapse maximum at the observer, which
+    gives every source a gravitational redshift, needs
+    $R_{\mu\nu} u^\mu u^\nu < 0$ there. Dust with the field equations
+    holding has $R_{\mu\nu} u^\mu u^\nu = \kappa\rho / 2 \ge 0$.
+  - **Measured:** the run with Tasks 4.15 and 4.16, evaluated on CPU.
+    - At the best checkpoint (step 5631), at the observer: $R = 14.9$,
+      $R_{\mu\nu} u^\mu u^\nu = -7.4$, $\kappa\rho = 0.045$ against the
+      model's dust density of $0.020$ there, $\kappa p = -4.9$, and
+      $G_{\mu\nu} k^\mu k^\nu = -6.1$ along the worst null direction. At step
+      6914, after the step-6000 penalty bumps, $R = 34.2$,
+      $R_{\mu\nu} u^\mu u^\nu = -16.9$ and $\kappa p = -11.3$.
+    - Over random points in $t \in [-4, 1]$, $[-1, 1]^3$ at step 5631:
+      $R < 0$ at 11.5%, $R_{\mu\nu} u^\mu u^\nu < 0$ at 87.6%,
+      $\kappa\rho < 0$ at 25.7%, and the null condition fails along some
+      direction at 98.8%. The strong condition fails with $R \ge 0$ at 87.0%
+      of points, and $R < 0$ holds with the strong condition satisfied at
+      10.5%: the two checks fail on almost disjoint sets.
+    - At $t = 1$, $|H_{mean}| < 0.04\,H_0$ across the box, and the lapse
+      falls from the observer in every direction, to
+      $\ln(N / N_{obs}) \approx -0.13$ at $0.42$ Gpc. The supernova
+      redshifts are gravitational, and the stress that holds the lapse
+      maximum up is a tension of $\kappa p \approx -5$ that $R \ge 0$ does
+      not see.
+  - **Change:** the violation at each EFE point is
+    $c = \max(0, -R_{\mu\nu} u^\mu u^\nu) + \max(0, -R)$, with $u$ from
+    `comoving_four_velocity`. The strong term removes the lapse maximum; the
+    trace term keeps the points it catches and the strong term misses. Both
+    are zero for dust with the field equations holding. The constraint keeps
+    its Augmented Lagrangian state, its starting weight of 10 and its place
+    outside the spatial weighting. `get_efe_loss` already forms
+    $R_{\mu\nu}$, so the cost is one contraction per point. The constraint
+    is named `energy`: `l_energy` in the metrics log, and `energy` in the
+    checkpoint's constraints and in the selection score.
+  - **Not covered:** the null condition along individual directions, which
+    an anisotropic stress breaks with both terms satisfied: 1.2% of points
+    at step 5631 and 2.6% at step 6914. The field-equation residual is the term that measures
+    anisotropic stress.
+  - **Tests:**
+    - Einstein–de Sitter dust: the violation is 0.
+    - De Sitter, $a = e^{H t}$: $R = 12 H^2$ passes the trace term and
+      $R_{\mu\nu} u^\mu u^\nu = -3 H^2$ gives a violation of $3 H^2$.
+    - A static metric with flat spatial part and lapse $N = e^{-k r^2}$:
+      $R = 12 k$ at the origin passes the trace term, and
+      $R_{\mu\nu} u^\mu u^\nu = -6 k$ there gives a violation of $6 k$.
+  - **Resumption:** lands with a fresh run. The constraint's checkpoint
+    state is keyed `energy`.
+  - **Success Criterion:** the three tests pass; on the first run the
+    strong-condition violation falls towards zero across the EFE points,
+    including the observer. What the supernovae then do to $H_{obs}$ and to
+    the lapse profile is the run's result.
+
+- **Task 4.18: Scale-Independent Residual Weighting [FUTURE, conditional]**
   - **Goal:** the EFE and homogeneity terms give no reward for a smaller
     $a / a_0$ away from the observer.
   - **Trigger:** the measurement in Task 4.15's open item. On checkpoints

@@ -8,7 +8,11 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from src.core.kinematics import comoving_kinematics, comoving_spatial_metric
+from src.core.kinematics import (
+  comoving_four_velocity,
+  comoving_kinematics,
+  comoving_spatial_metric,
+)
 from src.core.metric import MetricNN
 from src.core.tensors import get_ricci_tensor
 from src.physics.geodesics import get_bao_distances, get_luminosity_distance
@@ -23,10 +27,15 @@ METRIC_SHEAR = "l_shear"
 METRIC_SN = "l_sn"
 METRIC_SN_COVER = "l_sn_cover"
 METRIC_SPATIAL = "l_spatial"
-METRIC_WEC = "l_wec"
+METRIC_ENERGY = "l_energy"
 METRIC_MEAN_W_SPATIAL = "mean_w_spatial"
 
-CONSTRAINT_METRICS = (METRIC_WEC, METRIC_EXPAND, METRIC_SHEAR, METRIC_SPATIAL)
+CONSTRAINT_METRICS = (
+  METRIC_ENERGY,
+  METRIC_EXPAND,
+  METRIC_SHEAR,
+  METRIC_SPATIAL,
+)
 
 PLANCK_RD_MPC = 147.09
 
@@ -58,28 +67,49 @@ def augmented_lagrangian_penalty(
 
 def physics_loss(
   efe_residuals: jnp.ndarray,
-  wec_violations: jnp.ndarray,
+  energy_violations: jnp.ndarray,
   spatial_weights: jnp.ndarray,
   w_efe: float,
-  lambda_wec: jnp.ndarray,
-  w_wec: jnp.ndarray,
+  lambda_energy: jnp.ndarray,
+  w_energy: jnp.ndarray,
 ) -> jnp.ndarray:
   """
-  Field-equation and weak energy condition loss over the EFE points.
+  Field-equation and energy-condition loss over the EFE points.
 
-  The spatial weighting applies to the field-equation residual alone. The WEC
-  Augmented Lagrangian penalty is averaged over the points outside it: inside
-  the weighting the optimal W = 1/2 ln L rises with L, and the gradient
-  1/2 d(ln L) is unchanged by any constant multiple of L, so the penalty's
-  weight and multiplier would have no effect (Task 4.14).
+  The spatial weighting applies to the field-equation residual alone. The
+  energy-condition Augmented Lagrangian penalty is averaged over the points
+  outside it: inside the weighting the optimal W = 1/2 ln L rises with L, and
+  the gradient 1/2 d(ln L) is unchanged by any constant multiple of L, so the
+  penalty's weight and multiplier would have no effect (Task 4.14).
   """
   weighted_efe = jnp.mean(
     apply_spatial_weight(w_efe * efe_residuals, spatial_weights)
   )
-  wec_penalty = jnp.mean(
-    augmented_lagrangian_penalty(wec_violations, lambda_wec, w_wec)
+  energy_penalty = jnp.mean(
+    augmented_lagrangian_penalty(energy_violations, lambda_energy, w_energy)
   )
-  return weighted_efe + wec_penalty
+  return weighted_efe + energy_penalty
+
+
+def energy_condition_violation(
+  g: jnp.ndarray, r_mu_nu: jnp.ndarray, r_scalar: jnp.ndarray
+) -> jnp.ndarray:
+  """
+  Violation of two energy conditions that dust satisfies, for the comoving
+  matter (Task 4.17).
+
+  The curvature carries the stress-energy G_mu_nu / kappa. With rho and p its
+  density and mean pressure in the frame of the comoving 4-velocity u:
+  - the strong condition R_mu_nu u^mu u^nu = kappa (rho + 3p) / 2 >= 0, the
+    focusing term in Raychaudhuri's equation, which a lapse maximum breaks;
+  - the trace condition R = kappa (rho - 3p) >= 0.
+  Dust satisfying the field equations has kappa rho / 2 and kappa rho. A
+  negative pressure raises R, so the strong condition is the one that
+  registers it. Returns max(0, -R_mu_nu u^mu u^nu) + max(0, -R).
+  """
+  u = comoving_four_velocity(g)
+  r_uu = u @ r_mu_nu @ u
+  return jnp.maximum(0.0, -r_uu) + jnp.maximum(0.0, -r_scalar)
 
 
 class EfeDiagnostics(NamedTuple):
@@ -90,7 +120,8 @@ class EfeDiagnostics(NamedTuple):
   residual_sq: jnp.ndarray
   # Local matter term kappa * rho.
   kappa_rho: jnp.ndarray
-  ricci_scalar: jnp.ndarray
+  # energy_condition_violation at the point.
+  energy_violation: jnp.ndarray
 
 
 def get_efe_loss(
@@ -105,7 +136,7 @@ def get_efe_loss(
   For the FLRW control, we assume a vacuum or perfect fluid.
   Here we minimize the Einstein Tensor residual directly.
 
-  Returns (raw_residual_loss, wec_penalty_raw, w_4d, diagnostics), where
+  Returns (raw_residual_loss, energy_violation, w_4d, diagnostics), where
   diagnostics feeds the selection score and plays no part in the loss.
   """
   g = model(coords)
@@ -154,15 +185,14 @@ def get_efe_loss(
   # Raw EFE residual
   raw_residual_loss = jnp.mean(jnp.square(residual))
 
-  # Enforce the Weak Energy Condition by penalizing negative Ricci scalar
-  wec_penalty_raw = jnp.maximum(0.0, -r_scalar)
+  energy_violation = energy_condition_violation(g, r_mu_nu, r_scalar)
 
   diagnostics = EfeDiagnostics(
     residual_sq=jnp.mean(jnp.square(unweighted_residual)),
     kappa_rho=current_density,
-    ricci_scalar=r_scalar,
+    energy_violation=energy_violation,
   )
-  return raw_residual_loss, wec_penalty_raw, w_4d, diagnostics
+  return raw_residual_loss, energy_violation, w_4d, diagnostics
 
 
 def get_data_loss(

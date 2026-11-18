@@ -10,7 +10,7 @@ from src.training.selection import SCORE_TERMS
 class ConstraintStates:
   """Augmented Lagrangian state for each constraint."""
 
-  wec: ConstraintState
+  energy: ConstraintState
   expand: ConstraintState
   shear: ConstraintState
   spatial: ConstraintState
@@ -81,7 +81,7 @@ def load_meta(meta_path: str) -> TrainingState:
   )
   _require(data["score_terms"], set(SCORE_TERMS), "score term")
   _require(
-    data["constraints"], {"wec", "expand", "shear", "spatial"}, "constraint"
+    data["constraints"], {"energy", "expand", "shear", "spatial"}, "constraint"
   )
 
   constraints = data["constraints"]
@@ -91,7 +91,7 @@ def load_meta(meta_path: str) -> TrainingState:
     score=float(data["score"]),
     score_terms={k: float(data["score_terms"][k]) for k in SCORE_TERMS},
     constraints=ConstraintStates(
-      wec=_parse_constraint(constraints["wec"]),
+      energy=_parse_constraint(constraints["energy"]),
       expand=_parse_constraint(constraints["expand"]),
       shear=_parse_constraint(constraints["shear"]),
       spatial=_parse_constraint(constraints["spatial"]),
