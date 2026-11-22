@@ -61,12 +61,14 @@ from src.training.selection import (
   selection_terms,
 )
 
-# Starting penalty weight per constraint, which is also its floor. The CMB
-# violations are fractions of order 1. The energy-condition violation, a sum
-# of curvature hinges (see energy_condition_violation), is unbounded, so it
-# starts lower.
+# Starting penalty weight per constraint, which is also its floor. At 100, a
+# violation of order 1 costs about as much as a mediocre supernova fit. The
+# CMB violations are fractions of order 1. The energy-condition violation, a
+# sum of curvature hinges (see energy_condition_violation), is unbounded, and
+# is of order 1 early in training, while the supernova term shapes the
+# geometry fastest.
 START_WEIGHTS = {
-  METRIC_ENERGY: 10.0,
+  METRIC_ENERGY: 100.0,
   METRIC_EXPAND: START_W,
   METRIC_SHEAR: START_W,
   METRIC_SPATIAL: START_W,

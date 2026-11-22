@@ -30,7 +30,6 @@ ENV/
 .ruff_cache/
 .ipynb_checkpoints
 wandb/
-checkpoints/
 *.eqx
 
 # OS / IDE
@@ -38,9 +37,10 @@ checkpoints/
 .vscode/
 .idea/
 
-# Data (Ignore generated mock data, keep the directory structure)
+# Data (Ignore generated data, keep the directory structure)
 data/*
 !data/.gitkeep
+checkpoints*/
 logs*/
 
 .antigravitycli/

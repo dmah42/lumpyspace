@@ -773,7 +773,7 @@ for shear.
     | Shear | CMB boundary | $\sigma^2 / (H^2 + \sigma^2 + H_{floor}^2)$ | $[0, 1)$ | $10^{-10}$ |
     | Expansion | CMB boundary | $\sum_i \max(0, -H_i)^2 / (\sum_i H_i^2 + H_{floor}^2)$ | $[0, 1]$ | $10^{-10}$ |
     | Homogeneity | CMB boundary | $\sqrt{\sum_k \sum_{\mu\nu} (\partial_k g_{\mu\nu})^2}$ | $\ge 0$ | $10^{-5}$ |
-    | Energy conditions | EFE points | $\max(0, -R_{\mu\nu} u^\mu u^\nu) + \max(0, -R)$ (Task 4.17) | $\ge 0$ | $0$ |
+    | Energy conditions | EFE points | $\max(0, -R_{\mu\nu} u^\mu u^\nu) + \max(0, -R)$ (Task 4.18) | $\ge 0$ | $0$ |
     | Expansion band | observer, $t = 1$ | $\max(0, H_{lo} - H_{obs})/H_{lo} + \max(0, H_{obs} - H_{hi})/H_{hi}$ | $\ge 0$ | $0$ |
 
     - Shear and expansion: $f \approx (\sigma/H)^2$ and the squared
@@ -808,9 +808,10 @@ for shear.
     - CMB priors and expansion band: $w_0 = 100$. A full violation
       ($c = 1$) costs 50 at step 0, the same as `w_sn * l_sn` at
       $\chi^2/N = 5$.
-    - WEC: $w_0 = 10$, the weight of blog post 3's run. Its violation is
-      unbounded: mean $\max(0, -R)$ of 1-3, as in the first stage-one run,
-      costs 5-45 at this weight.
+    - Energy conditions (Task 4.18): $w_0 = 100$. The violation is
+      unbounded, and of order 1 early in training, while the supernova term
+      shapes the geometry fastest; there it costs about 50, as a full CMB
+      violation does.
   - **Scheduler bounds:** each constraint's floor is its own $w_0$, so decay
     returns a weight to its starting pressure and never below it, and a
     constraint that is met and then regresses meets that pressure at once.
@@ -923,7 +924,8 @@ for shear.
     homogeneity term's scale, so the diagnosis follows it.
   - **Sequencing:** stage one, then WEC outside the spatial weighting, then
     Tasks 4.15 and 4.16 together, then the energy conditions of the comoving
-    matter (Task 4.17), then the expansion band.
+    matter (Task 4.18), then the EFE sampling around the observer (Task
+    4.17), then the expansion band.
     - Stage one: the violation measures, starting state, scheduler bounds
       and score terms for the four existing constraints, with a run to
       confirm that starting at $w_0$ trains stably. The case for a real
@@ -936,10 +938,13 @@ for shear.
       from the ray bundle (Task 4.16), on one fresh run. Until both land,
       the supernova term compares the data with a coordinate distance, so
       no run's metric can be read as a fit to the data.
-    - The energy conditions of the comoving matter (Task 4.17), on a fresh
+    - The energy conditions of the comoving matter (Task 4.18), on a fresh
       run. They close the gravitational-redshift route the run with Tasks
       4.15 and 4.16 took, and show whether the supernovae then choose
       expansion.
+    - EFE sampling around the observer (Task 4.17), on a fresh run. The
+      first run with Task 4.18 kept its lapse maximum at the observer, where
+      one or two EFE points land per step.
     - The expansion band joins the set on the same mechanism. Its edges are
       fixed by local measurements. Landing it last shows what the
       supernovae and the energy conditions do to $H_{obs}$ without it.
@@ -1012,7 +1017,7 @@ for shear.
     from the observer, which is more expansion since that point and is
     constrained by the supernova redshifts. Whether the logged EFE and the
     unweighted residual fall together shows whether that pull is material,
-    and Task 4.18 acts on the result.
+    and Task 4.19 acts on the result.
   - **Tests:** $\det h = 1$ at $(1, 0, 0, 0)$ for a randomly initialised
     model; scaling the raw network's spatial block by any $c$ leaves the
     returned metric unchanged; an FLRW metric with $a(1) \neq 1$ is returned
@@ -1108,7 +1113,60 @@ for shear.
   - **Success Criterion:** the three tests pass, and `l_sn` is computed from
     the area distance in training.
 
-- **Task 4.17: Energy Conditions of the Comoving Matter [COMPLETED]**
+- **Task 4.17: EFE Sampling Around the Observer [FUTURE]**
+  - **Goal:** the EFE residual and the energy conditions are checked densely
+    where every supernova ray starts.
+  - **Problem:** the EFE points are uniform in $[-1, 1]^3$, in two time
+    tiers (section 5.5). The region within 0.2 Gpc of the observer at
+    $t > 0.5$ holds about 0.15% of them: one or two points per step. The
+    supernova term uses the metric there on every step, since every ray
+    starts at the observer, and the physics terms see it on almost none. A
+    violation confined to that region costs little in a mean over the box.
+  - **Measured:** the first run with Task 4.18 (energy starting weight 100),
+    best checkpoint (step 1896), on CPU.
+    - At the observer: $R_{\mu\nu} u^\mu u^\nu = -8.46$, a violation of 8.5.
+      Raychaudhuri's equation for the comoving observers,
+      $R_{\mu\nu} u^\mu u^\nu = \nabla_\mu a^\mu - \dot\theta -
+      \tfrac13\theta^2 - \sigma_{\mu\nu}\sigma^{\mu\nu} +
+      \omega_{\mu\nu}\omega^{\mu\nu}$, holds to a relative error of
+      $2 \times 10^{-7}$, with $\nabla_\mu a^\mu = -8.46$ from the lapse
+      maximum and the other four terms summing to about 0.03. $R = 7.1$,
+      $\kappa\rho = -4.9$ and $\kappa p = -4.0$.
+    - At $t = 1$, the median $R_{\mu\nu} u^\mu u^\nu$ over 32 directions is
+      $-8.3$ at 0.05 Gpc, $-4.7$ at 0.2, $-2.1$ at 0.3 and $-0.9$ at 0.4.
+    - Over 2000 points drawn as the EFE sampler draws them, the mean
+      violation is 0.26, the logged `l_energy`, and
+      $R_{\mu\nu} u^\mu u^\nu < 0$ at 57.8% of points (87.6% at step 5631 of
+      the run with Tasks 4.15 and 4.16). Three of the 2000 lie within
+      0.2 Gpc of the observer at $t > 0.5$.
+
+    The constraint acts across the box, and the lapse maximum at the
+    observer holds.
+  - **Change:** a third tier of 200 EFE points per step around the
+    observer's spatial position:
+    - $t$ uniform in $[0, 1]$, which is $z \le 0.25$ under $t = 5a - 4$;
+    - distance from the spatial origin uniform in $[0, 0.5]$, and direction
+      uniform on the sphere. The density falls as $r^{-2}$: about 80 of the
+      200 points lie within 0.2 Gpc, where a volume-uniform ball of the same
+      radius puts about 13. The radius covers $z \approx 0.1$, at 0.43 Gpc
+      in the step-5631 radial profile.
+
+    The tier joins the 1000 box points in one mean over 1200 points, for
+    the EFE residual and the energy violation alike. The observer region
+    counts in proportion to its points, and each box point's share falls
+    from 1/1000 to 1/1200. Section 5.5 gains the tier. The sampler becomes
+    a function of the PRNG key, so it can be tested. The cost is 20% more
+    EFE evaluations per step.
+  - **Tests:** the tier has shape $(200, 4)$, every $t$ lies in $[0, 1]$,
+    every spatial radius in $[0, 0.5]$, and the median radius of a large
+    draw is close to 0.25.
+  - **Resumption:** adds no state. Lands with a fresh run.
+  - **Success Criterion:** at the best checkpoint,
+    $R_{\mu\nu} u^\mu u^\nu \ge 0$ within 0.2 Gpc of the observer at
+    $t = 1$, measured as above, and the lapse maximum there is gone. Task
+    4.20 extends the coverage along the past light cone.
+
+- **Task 4.18: Energy Conditions of the Comoving Matter [COMPLETED]**
   - **Goal:** the energy-condition constraint tests conditions that dust
     satisfies, evaluated for the comoving matter, so a stress the model's
     matter cannot supply carries the constraint's price.
@@ -1154,8 +1212,8 @@ for shear.
     `comoving_four_velocity`. The strong term removes the lapse maximum; the
     trace term keeps the points it catches and the strong term misses. Both
     are zero for dust with the field equations holding. The constraint keeps
-    its Augmented Lagrangian state, its starting weight of 10 and its place
-    outside the spatial weighting. `get_efe_loss` already forms
+    its Augmented Lagrangian state and its place outside the spatial
+    weighting, and starts at $w_0 = 100$ (Task 4.14, starting state). `get_efe_loss` already forms
     $R_{\mu\nu}$, so the cost is one contraction per point. The constraint
     is named `energy`: `l_energy` in the metrics log, and `energy` in the
     checkpoint's constraints and in the selection score.
@@ -1177,7 +1235,7 @@ for shear.
     including the observer. What the supernovae then do to $H_{obs}$ and to
     the lapse profile is the run's result.
 
-- **Task 4.18: Scale-Independent Residual Weighting [FUTURE, conditional]**
+- **Task 4.19: Scale-Independent Residual Weighting [FUTURE, conditional]**
   - **Goal:** the EFE and homogeneity terms give no reward for a smaller
     $a / a_0$ away from the observer.
   - **Trigger:** the measurement in Task 4.15's open item. On checkpoints
@@ -1192,6 +1250,20 @@ for shear.
     metric's scale, or both.
   - **Success Criterion:** the logged EFE and the unweighted residual fall
     together.
+
+- **Task 4.20: EFE Sampling Along the Past Light Cone [FUTURE]**
+  - **Goal:** the EFE residual and the energy conditions are checked on the
+    same points of spacetime the supernova term uses.
+  - **Problem:** the supernova distances depend on the metric along the
+    observer's past light cone. Task 4.17 covers the cone's apex with a
+    ball of fixed radius in coordinates. The cone itself lies wherever the
+    metric puts it, and beyond the ball it gets the box's coverage.
+  - **Change:** the ray tracer returns the positions along each traced
+    ray, and a subset of them joins the EFE points of the same step. The
+    positions enter as samples, with no gradient through them. Coverage
+    then follows the cone out to the furthest supernova in the batch.
+  - **Success Criterion:** along the rays, $R_{\mu\nu} u^\mu u^\nu \ge 0$
+    and the EFE residual matches its level elsewhere in the box.
 
 ---
 
@@ -1292,11 +1364,11 @@ training when the violation becomes extremely small.
 
 - **The Algorithm:**
   1. Every constraint starts at its own $\mu_0$ with $\lambda = 0$ (Task
-     4.14). The CMB priors start at $\mu_0 = 100$: their violations are
-     fractions of order 1 at most, so a full violation costs
+     4.14). Every constraint starts at $\mu_0 = 100$. The CMB violations
+     are fractions of order 1 at most, so a full violation costs
      $\tfrac12 \mu_0 = 50$ from step 0, on a par with the supernova term.
-     WEC, whose violation $\max(0, -R)$ is unbounded, starts at
-     $\mu_0 = 10$.
+     The energy-condition violation is unbounded, and of order 1 early in
+     training, where it costs the same.
   2. Define a check interval $N_{check}$ (`adaptive_check_interval`, 1000
      steps).
   3. At step $t = k \cdot N_{check}$, compare the current exponential moving

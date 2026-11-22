@@ -132,7 +132,7 @@ def _check_redshift_termination(
   z = get_redshift(metric_fn, initial_ray, state[:8]) - 1.0
   over_z = z > z_limit
 
-  # Domain-based termination (Task 4.1 safeguard)
+  # Domain-based termination
   # Prevent solver from wandering outside the physical training domain [-4, 1]
   # where the neural metric is undefined/singular.
   out_of_bounds = state[0] < -5.0

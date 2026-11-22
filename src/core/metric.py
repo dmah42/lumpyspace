@@ -11,8 +11,7 @@ import jax.numpy as jnp
 
 from src.core.kinematics import comoving_kinematics, comoving_spatial_metric
 
-# The observer today. The spatial scale is normalised so that det h = 1 here
-# (Task 4.15).
+# The observer today. The spatial scale is normalised so that det h = 1 here.
 OBSERVER_COORDS = jnp.array([1.0, 0.0, 0.0, 0.0])
 
 # Absolute matter densities today, in kg/m^3.

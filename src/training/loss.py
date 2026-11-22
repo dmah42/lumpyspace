@@ -80,7 +80,7 @@ def physics_loss(
   energy-condition Augmented Lagrangian penalty is averaged over the points
   outside it: inside the weighting the optimal W = 1/2 ln L rises with L, and
   the gradient 1/2 d(ln L) is unchanged by any constant multiple of L, so the
-  penalty's weight and multiplier would have no effect (Task 4.14).
+  penalty's weight and multiplier would have no effect.
   """
   weighted_efe = jnp.mean(
     apply_spatial_weight(w_efe * efe_residuals, spatial_weights)
@@ -96,7 +96,7 @@ def energy_condition_violation(
 ) -> jnp.ndarray:
   """
   Violation of two energy conditions that dust satisfies, for the comoving
-  matter (Task 4.17).
+  matter.
 
   The curvature carries the stress-energy G_mu_nu / kappa. With rho and p its
   density and mean pressure in the frame of the comoving 4-velocity u:
@@ -221,7 +221,7 @@ def get_data_loss(
   These are kept separate on purpose. Folding shortfall into the returned
   distance (the old "Optimizer Compass") made the two failure modes fungible
   inside one scalar, and the optimizer settled in a basin where neither was
-  solved - see Task 4.12 in docs/technical_design.md.
+  solved.
   """
   # To avoid a terminal firehose, we only log diagnostics for the first
   # supernova in each batch.

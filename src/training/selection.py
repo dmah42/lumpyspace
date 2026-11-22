@@ -4,8 +4,7 @@ Accuracy-normalised selection score for choosing the best checkpoint.
 Each term is a mean squared deviation in units of how precisely that quantity
 is known, so a term of order 1 means "as good as the accuracy allows", the way
 chi^2/N is for the supernovae. The score is their sum. It decides which step
-is kept; the training loss does not see it. See Task 4.13 in
-docs/technical_design.md.
+is kept; the training loss does not see it.
 """
 
 from collections.abc import Callable
