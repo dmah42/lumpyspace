@@ -95,26 +95,26 @@ components of the symmetric metric $g_{\mu\nu}$.
 
 $$\mathcal{L}_{Total} = w_P \mathcal{L}_{Physics} + w_D \mathcal{L}_{Data} + w_{Reg} \mathcal{L}_{Reg}$$
 
-1.  **Physics Loss ($\mathcal{L}_{Physics}$):** Computes the residual of
-    $G_{\mu\nu} - 8\pi G T_{\mu\nu} = 0$.
-    - We use `jax.jacfwd(jax.jacrev(metric))` to get the second derivatives for
-      the Ricci scalar.
-    - $T_{\mu\nu}$ is modeled as a perfect fluid
-      $T_{\mu\nu} = (\rho+p)u_\mu u_\nu + p g_{\mu\nu}$.
-    - **Expansion Prior (Symmetry Breaking):** To prevent the unconstrained
-      network from falling into the mathematically valid "contracting universe"
-      local minimum (like a Kasner singularity), we penalize contraction on
-      _each_ individual axis: `jnp.sum(jnp.maximum(0, -H_dir)**2)`. Once the
-      network enters a strictly expanding regime ($H_{x,y,z} > 0$), this penalty
-      drops strictly to zero.
-2.  **Data Loss ($\mathcal{L}_{Data}$):** Requires integrating the geodesic
-    equation for light:
-    $\frac{d^2 x^\mu}{d\lambda^2} + \Gamma^\mu_{\alpha\beta} \frac{dx^\alpha}{d\lambda} \frac{dx^\beta}{d\lambda} = 0$.
-    - We solve this using `Diffrax` to find the luminosity distance $d_L(z)$ and
-      compare against the **Pantheon+** dataset.
-3.  **Regularization ($\mathcal{L}_{Reg}$):** Enforces the **Cosmological
-    Principle** as a high-redshift prior ($z > 10$), penalizing $\sigma > 0$ in
-    the early universe to remain consistent with CMB observations.
+1. **Physics Loss ($\mathcal{L}_{Physics}$):** Computes the residual of
+   $G_{\mu\nu} - 8\pi G T_{\mu\nu} = 0$.
+   - We use `jax.jacfwd(jax.jacrev(metric))` to get the second derivatives for
+     the Ricci scalar.
+   - $T_{\mu\nu}$ is modeled as a perfect fluid
+     $T_{\mu\nu} = (\rho+p)u_\mu u_\nu + p g_{\mu\nu}$.
+   - **Expansion Prior (Symmetry Breaking):** To prevent the unconstrained
+    network from falling into the mathematically valid "contracting universe"
+     local minimum (like a Kasner singularity), we penalize contraction on
+     _each_ individual axis: `jnp.sum(jnp.maximum(0, -H_dir)**2)`. Once the
+     network enters a strictly expanding regime ($H_{x,y,z} > 0$), this penalty
+     drops strictly to zero.
+2. **Data Loss ($\mathcal{L}_{Data}$):** Requires integrating the geodesic
+   equation for light:
+   $\frac{d^2 x^\mu}{d\lambda^2} + \Gamma^\mu_{\alpha\beta} \frac{dx^\alpha}{d\lambda} \frac{dx^\beta}{d\lambda} = 0$.
+   - We solve this using `Diffrax` to find the luminosity distance $d_L(z)$ and
+     compare against the **Pantheon+** dataset.
+3. **Regularization ($\mathcal{L}_{Reg}$):** Enforces the **Cosmological
+   Principle** as a high-redshift prior ($z > 10$), penalizing $\sigma > 0$ in
+   the early universe to remain consistent with CMB observations.
 
 ### 4.3 The Early-Universe Isotropy and Expansion Prior (The CMB Constraint)
 
@@ -161,7 +161,7 @@ Curvature ($K_{ij}$) and the spatial metric ($g_{ij}$):
 With these geometric primitives, we enforce three Augmented Lagrangian
 penalties. Each measures its condition as a dimensionless fraction, the way
 the CMB measures it, and is a linear hinge at the CMB's $10^{-5}$ accuracy
-(Task 4.14). $H_{floor} = 10^{-4}$ treats smaller rates as zero.
+(Task 4.10). $H_{floor} = 10^{-4}$ treats smaller rates as zero.
 
 1. **The Expansion Prior (Directional Expansion)**
    - **Math**: The directional expansion rates are the diagonal elements of the
@@ -289,8 +289,8 @@ $g_{\mu\nu}(t, x, y, z)$.
 
 - **Task 3.1: The Null Geodesic ODE (`src/physics/geodesics.py`)**
   - Define the system of first-order ODEs:
-    1.  $\frac{d x^\mu}{d\lambda} = k^\mu$
-    2.  $\frac{d k^\mu}{d\lambda} = -\Gamma^\mu_{\alpha\beta} k^\alpha k^\beta$
+    1. $\frac{d x^\mu}{d\lambda} = k^\mu$
+    2. $\frac{d k^\mu}{d\lambda} = -\Gamma^\mu_{\alpha\beta} k^\alpha k^\beta$
   - Constraint: Light follows null paths ($g_{\mu\nu} k^\mu k^\beta = 0$).
 - **Task 3.2: Differentiable Integration**
   - Use `diffrax.diffeqsolve` with `Tsit5()` (Runge-Kutta 5/4).
@@ -321,11 +321,11 @@ for shear.
   - **Optimizer:** Initialize
     `optax.chain(optax.clip_by_global_norm(1.0), optax.adam(lr_schedule))`.
   - **The Training Loop:**
-    1.  Sample $10,000$ random points $(t,x,y,z)$ for $\mathcal{L}_{Physics}$.
-    2.  Compute $G_{\mu\nu}$ at these points. Minimize $\|G_{\mu\nu}\|^2$
-        (assuming vacuum/dust).
-    3.  Compute $d_L(z)$ via Task 3.2 for the Supernova redshifts.
-    4.  Minimize $\chi^2 = \sum (\mu_{pred} - \mu_{obs})^2 / \sigma_\mu^2$.
+    1. Sample $10,000$ random points $(t,x,y,z)$ for $\mathcal{L}_{Physics}$.
+    2. Compute $G_{\mu\nu}$ at these points. Minimize $\|G_{\mu\nu}\|^2$
+       (assuming vacuum/dust).
+    3. Compute $d_L(z)$ via Task 3.2 for the Supernova redshifts.
+    4. Minimize $\chi^2 = \sum (\mu_{pred} - \mu_{obs})^2 / \sigma_\mu^2$.
 
 - **Task 4.3: Automated Hyperparameter Optimization (Gradient Balancing)
   [COMPLETED]**
@@ -333,31 +333,31 @@ for shear.
     $w_{bao}$) to prevent the physics loss ($G_{\mu\nu}=0$) and data losses from
     overwhelming each other.
   - **Implementation Options:**
-    1.  **Bayesian Optimization (Optuna/Ray Tune):** Wrapping the training loop
-        in an external framework to run dozens of trials, hunting for the
-        optimal static weights that minimize validation loss.
-        - _Tradeoffs:_ Highly robust and guaranteed to find stable static
-          weights. However, it is computationally expensive (requires running
-          the full PINN training loop dozens of times) and uses static weights
-          that cannot adapt if the loss landscape changes drastically during
-          training.
-    2.  **Self-Adaptive Loss Weights (The PINN Approach):** Making the weights
-        ($w_{sn}$, $w_{bao}$) learnable parameters within the JAX/Equinox model
-        itself. The loss function is modified to simultaneously minimize the
-        residuals while maximizing the weights (e.g.,
-        $\mathcal{L} = \sum \frac{1}{2 w_i^2} \mathcal{L}_i + \log(w_i)$),
-        allowing the optimizer to dynamically balance the gradients at every
-        step.
-        - _Tradeoffs & Failure Mode:_ While computationally elegant, this method
-          suffers from the "Lazy Optimizer" problem when applied to highly rigid
-          differential equations like the EFE. If the metric initialization
-          produces massive curvature gradients that are difficult to minimize,
-          the optimizer finds it mathematically cheaper to simply drive
-          $w_i \to \infty$. This zeros out the effective loss
-          $\left( \frac{1}{2 w_i^2} \to 0 \right)$, stalling training
-          completely. In our empirical testing, meticulously hand-tuned static
-          hyperparameter weights proved far superior as they act as unyielding
-          constraints that force the network to actually solve the PDEs.
+    1. **Bayesian Optimization (Optuna/Ray Tune):** Wrapping the training loop
+       in an external framework to run dozens of trials, hunting for the
+       optimal static weights that minimize validation loss.
+       - _Tradeoffs:_ Highly robust and guaranteed to find stable static
+         weights. However, it is computationally expensive (requires running
+         the full PINN training loop dozens of times) and uses static weights
+         that cannot adapt if the loss landscape changes drastically during
+         training.
+    2. **Self-Adaptive Loss Weights (The PINN Approach):** Making the weights
+       ($w_{sn}$, $w_{bao}$) learnable parameters within the JAX/Equinox model
+       itself. The loss function is modified to simultaneously minimize the
+       residuals while maximizing the weights (e.g.,
+       $\mathcal{L} = \sum \frac{1}{2 w_i^2} \mathcal{L}_i + \log(w_i)$),
+       allowing the optimizer to dynamically balance the gradients at every
+       step.
+       - _Tradeoffs & Failure Mode:_ While computationally elegant, this method
+         suffers from the "Lazy Optimizer" problem when applied to highly rigid
+         differential equations like the EFE. If the metric initialization
+         produces massive curvature gradients that are difficult to minimize,
+         the optimizer finds it mathematically cheaper to simply drive
+         $w_i \to \infty$. This zeros out the effective loss
+         $\left( \frac{1}{2 w_i^2} \to 0 \right)$, stalling training
+         completely. In our empirical testing, meticulously hand-tuned static
+         hyperparameter weights proved far superior as they act as unyielding
+         constraints that force the network to actually solve the PDEs.
 
 - **Task 4.4: Deep Metric Extraction & Shear Analysis [COMPLETED]**
   - **Goal:** Quantify the physical deviations from FLRW by extracting the shear
@@ -401,95 +401,17 @@ for shear.
 
 - **Task 4.7: Dynamic Kick Period (Cosine Annealing with Warm Restarts)
   [COMPLETED]**
-  - **Goal:** Smooth out late-stage training by transitioning from rapid 
+  - **Goal:** Smooth out late-stage training by transitioning from rapid
     early-stage exploration to long, stable settling periods.
-  - **Implementation:** Modify the `lr_schedule` in `trainer.py` to use a 
-    geometric progression for the `kick_period` using $T_i = T_{i-1} \times T_{mult}$. 
-    To preserve exponential settling time without causing kick starvation over a 
-    30,000 step run, use $T_0 = 500$ and $T_{mult} = 1.5$. This yields 8 kicks 
-    over 30,000 steps while mathematically aligning with the exponentially 
+  - **Implementation:** Modify the `lr_schedule` in `trainer.py` to use a
+    geometric progression for the `kick_period` using $T_i = T_{i-1} \times T_{mult}$.
+    To preserve exponential settling time without causing kick starvation over a
+    30,000 step run, use $T_0 = 500$ and $T_{mult} = 1.5$. This yields 8 kicks
+    over 30,000 steps while mathematically aligning with the exponentially
     increasing time required to navigate deep local minima.
 
-- **Task 4.8: Late-Time Isotropy Penalty (Galaxy Surveys) [FUTURE]**
-  - **Goal:** Align the model's geometry with macroscopic observations of the
-    local universe today ($t=0$).
-  - **Implementation:** Observational data from all-sky local galaxy surveys
-    (e.g., [2MASS](https://www.ipac.caltech.edu/2mass/)) indicates that the
-    macroscopic distribution of matter and expansion is isotropic to within
-    roughly 1% to 2%. To match this observation, we will implement a soft
-    Augmented Lagrangian penalty at $t=0$. The penalty will only trigger if the
-    variance between the directional Hubble parameters ($H_x, H_y, H_z$) exceeds
-    a 2% threshold. This anchors the metric to the physical reality of the local
-    universe while mathematically allowing for small, physically viable
-    anisotropic solutions.
-
-- **Task 4.9: Model Selection & Final Synthesis [FUTURE]**
-  - **Goal:** Statistically determine if the inhomogeneous model is superior to
-    $\Lambda$CDM.
-  - **Implementation:**
-    - Compute the **AIC (Akaike Information Criterion)** and **BIC (Bayesian
-      Information Criterion)** for both the PINN and a standard FLRW fit.
-  - **Success Criterion:** Final determination of whether the data statistically
-    justifies a "lumpy" universe over a smooth one.
-
-- **Task 4.10: Inhomogeneity Seed & Frequency Ablation Suite [FUTURE]**
-  - **Goal:** Rigorously verify that the discovered "Lumpyspace" geometry
-    (anisotropic shear channels and localized curvature lumps) and the derived
-    matter density ($\Omega_m \approx 0.23$) are genuine physical attractors
-    demanded by the Pantheon+ data and Einstein Field Equations, rather than
-    unearned artifacts or echoes of the spatial initialization seed.
-  - **Implementation:**
-    - **Spatial Frequency Sweep ($\omega_0$):** Train an ensemble of models
-      across a broad range of first-layer SIREN coordinate scaling factors:
-      $\omega_0 \in \{3.0, 5.0, 10.0, 15.0, 20.0, 30.0\}$. Evaluate whether
-      low frequencies (box-scale variations) and high frequencies (fine-scale
-      ripples) coalesce into the same macroscopic shear channels, or if the
-      characteristic lump scale is bounded by the initialization frequency.
-    - **Stochastic RNG Seed Ensemble:** Train replicas across varied PRNG keys
-      (`seed` $\in \{42, 1337, 2024, 7, 999\}$) to ensure the orientation,
-      dipole alignment, and backreaction dynamics are invariant to specific
-      initial pseudo-random weight configurations.
-  - **Evaluation Metrics:**
-    - Stability and convergence of $\Omega_m$ across runs.
-    - Cross-correlation of the resulting 3D shear field $\sigma^2(t, x, y, z)$
-      and Ricci scalar curvature $R(t, x, y, z)$.
-    - Supernova $\chi^2$ and distance modulus residual distributions.
-    - Early-universe CMB boundary constraint adherence ($l_{\text{expand}}$,
-      $l_{\text{shear}}$, $l_{\text{spatial}}$).
-  - **Success Criterion:** The macroscopic geometry, expansion history, and
-    Pantheon+ fit remain consistent across seeds, demonstrating that the
-    lumpiness is an emergent physical necessity of inhomogeneous cosmology.
-
-- **Task 4.11: CMB Collocation Sampling Density [FUTURE]**
-  - **Goal:** `N_cmb = 50` (the CMB boundary slice's point count) is 20x
-    sparser than the `N = 1000` used for the main EFE/spatial-weight
-    sampling, despite both covering the same $[-1,1]^3$ spatial cube — the
-    CMB block's narrow time window ($t \in [-4.0, -3.990]$) only justifies
-    fewer _time_ samples, not fewer _spatial_ ones. Because
-    `t_cmb`/`spatial_cmb` are combined via row-wise
-    `jnp.concatenate(..., axis=1)`, the two are currently forced to share one
-    count, so the narrow-slice justification silently starves spatial
-    coverage too. This risks under-sampling the localized curvature/shear
-    "lumps" that are the whole thesis of this project, and adds noise to the
-    CMB loss terms and to the selection score (Task 4.13), whose shear,
-    expansion and homogeneity terms are means over the same 50 points,
-    redrawn every step.
-  - **Implementation:** Either (a) raise `N_cmb` as a simple shared count
-    (a moderate ~200 gives a real but modest noise reduction; matching
-    `N=1000` fully matches EFE's spatial density at 20x the CMB compute), or
-    (b) decouple the two axes structurally — e.g. broadcast/tile a small set
-    of distinct time-locations across an independently-sized, larger spatial
-    batch, instead of the current 1:1 pairing.
-  - **Scope:** the CMB terms only. `l_wec` is evaluated on the `N=1000` EFE
-    points, and its plateau under growing AL pressure traced to the spatial
-    weighting absorbing its penalty (Task 4.14), not to sampling density.
-  - **Success Criterion:** `l_spatial`'s achieved minimum and variance
-    measurably change (in either direction) at higher `N_cmb`, and the
-    step-to-step spread of the score's CMB terms at a fixed training state
-    shrinks.
-
-- **Task 4.12: Unreachable-Redshift Defect & Observational Channel Rebuild
-  [FUTURE]**
+- **Task 4.8: Unreachable-Redshift Defect & Observational Channel Rebuild
+  [COMPLETED]**
   - **Symptom (measured 2026-09-28, checkpoint at step ~10.6k):** null
     geodesics accumulate a total redshift of $z \approx 2\times10^{-5}$ over
     the _entire_ affine path (`sol.t1` reaches `L_MAX = -10` every time).
@@ -516,7 +438,7 @@ for shear.
     $l_{wec}$ ($R=0$), $l_{expand}$ ($H_i=0$), $l_{shear}$ ($\sigma^2=0$),
     $l_{spatial}$ (no gradients). Only the supernova term can push the metric
     off flat static space, and that channel was severed.
-  - **Reachability-honest SN loss [COMPLETED].**
+  - **Reachability-honest SN loss.**
     `get_luminosity_distance` returns `(dL, z_reached)` and invents nothing for
     an unreachable target. `l_sn` is the $\chi^2$ over reachable supernovae
     with a _fixed_ denominator of the full catalogue, so a badly-fitting
@@ -538,7 +460,7 @@ for shear.
     channel alone satisfies it. The model currently fits Pantheon+ almost
     entirely through $\sqrt{|g_{00}|}$. This is the part-4 degeneracy in
     sharper form: the geometry now fits the data, through the wrong mechanism.
-  - **Absolute density parameterization [COMPLETED].** The trained parameter
+  - **Absolute density parameterization.** The trained parameter
     is an absolute density $\kappa\rho_0$, bounded between the baryons and
     the total matter (section 5.4). Flat static space with $\rho_0 > 0$
     yields a nonzero EFE residual, so "there is matter here" is incompatible
@@ -558,72 +480,22 @@ for shear.
     $3H^2 - \sigma^2 + \tfrac12 {}^3R = \kappa\rho$ asks for
     $H \approx 0.125$ in flat isotropic space, and the model balances its
     matter with spatial curvature. $l_{sn} = 1.00$.
-  - **Present-day expansion band [FUTURE].** A two-sided hinge on
-    $H_{mean}$ at the observer, $(t, x, y, z) = (1, 0, 0, 0)$, over
-    $[60, 80]$ km s⁻¹ Mpc⁻¹, or $[0.200, 0.267]$ in code units. It is
-    exactly zero inside the band, joins the Augmented Lagrangian set
-    alongside the CMB priors, and adds a term to the selection objective
-    (Task 4.13). `get_cosmology_today()` already computes the required
-    quantity. Its violation measure and starting weight are specified in
-    Task 4.14.
-    - **What it assumes.** The SH0ES value is a local distance ladder:
-      geometric anchors calibrate Cepheids, Cepheids calibrate Type Ia
-      absolute magnitudes, and $H_0$ is the velocity-distance slope over
-      $0.01 < z < 0.15$. Homogeneity enters only through peculiar-velocity
-      corrections and local density contrast, both bounded at the 1-2% level.
-      The Hubble-flow fit fixes the deceleration parameter at the
-      $\Lambda$CDM value $q_0 = -0.55$; a shift of $0.5$ in $q_0$ moves $H_0$
-      by about 2%, well inside the band's $\pm 14\%$.
-    - **Where it applies.** For any spacetime, the distance-redshift relation
-      of comoving sources near a comoving observer is
-      $cz \approx d\,(\theta/3 + \sigma_{ij} n^i n^j)$ at the observer
-      (Kristian & Sachs 1966). The shear term is a quadrupole on the sky, so
-      the sky-averaged slope that SH0ES measures is $\theta/3$ at the
-      observer's own point. The band therefore constrains that single point.
-      An average over a spatial volume would identify the measured $H_0$ with
-      the volume-averaged expansion rate, which differs from it in an
-      inhomogeneous universe by the backreaction this project tests. The
-      higher-order terms over the fitted redshift range are of order a few
-      percent, inside the band.
-      (The Planck $67.4$ is the model-dependent figure, inferred from the
-      sound horizon under $\Lambda$CDM.) A band also carries no information
-      the data lacks — the slope of $\mu(z)$ in Pantheon+ _is_ $H_0$, and the
-      model is already told 1701 times. It governs which channel carries it.
-    - **Why it concedes nothing under test.** This project asks whether
-      inhomogeneity can account for cosmic _acceleration_ without dark energy.
-      Expansion at roughly 70 km s⁻¹ Mpc⁻¹ is measured and was never the
-      contested claim; $\Lambda$ is. Note the asymmetry with the $\Omega_m$
-      clip that the absolute density parameterization removes: $\Omega_m$
-      constrains what the universe is made of, which is under test, where $H$
-      constrains how fast it expands, which is not.
-  - **Anisotropic time-symmetry breaking at init [FUTURE].** Minkowski
-    is maximally symmetric (10-parameter isometry group) and is therefore
-    _not_ a neutral prior — it assumes perfect homogeneity, perfect isotropy
-    and staticity simultaneously. SIREN $\omega_0$ already addressed the
-    spatial half of this (see blog post 5); the temporal half was never
-    addressed. Seed the spatial components to grow in $t$ at _different,
-    randomly-drawn rates per axis_: that breaks staticity without assuming
-    FLRW, since expansion rate, history, anisotropy and any convergence
-    toward isotropy all remain learned. Explicitly **not** an FLRW
-    background or FLRW pretraining — both would bake in the homogeneity and
-    isotropy this project exists to interrogate, and would make Task 4.10's
-    initialization-echo ablation unanswerable.
-  - **Sequencing:** accuracy-normalised selection (Task 4.13) lands first.
+  - **Sequencing:** accuracy-normalised selection (Task 4.9) lands first.
     Then the absolute density parameterization goes alone,
     keeping the change minimal so its effect on $H_{mean}$ can be observed in
-    isolation. It assumes strictly less than the expansion band does, so it
-    gets the first attempt: if decoupling the density from the expansion rate
-    is enough to lift $H$ into the observed range unaided, that is a materially
-    stronger result than clamping it there. The expansion band follows only if
-    $H_{mean}(t{=}1)$ is still outside it, which the outcome above shows it
-    is. Time-symmetry breaking at init is warranted only if the two together
-    cannot escape the static basin.
+    isolation. It assumes strictly less than the expansion band (Task 4.17)
+    does, so it gets the first attempt: if decoupling the density from the
+    expansion rate is enough to lift $H$ into the observed range unaided,
+    that is a materially stronger result than clamping it there. The
+    expansion band follows only if $H_{mean}(t{=}1)$ is still outside it,
+    which the outcome above shows it is. Time-symmetry breaking at init
+    (Task 4.20) is warranted only if the two together cannot escape the
+    static basin.
   - **Success Criterion:** `l_sn` holds a reduced $\chi^2$ consistent with a
-    genuine Pantheon+ fit while `l_sn_cover` stays at zero, $H_{mean}(t{=}1)$
-    lands inside $[0.200, 0.267]$, and $\Omega_m$ is reported by the fit rather
-    than clipped.
+    genuine Pantheon+ fit while `l_sn_cover` stays at zero, and $\Omega_m$ is
+    reported by the fit rather than clipped.
 
-- **Task 4.13: Accuracy-Normalised Best-Checkpoint Selection [COMPLETED]**
+- **Task 4.9: Accuracy-Normalised Best-Checkpoint Selection [COMPLETED]**
   - **Scope:** selection only. The training loss, its weights and the
     Augmented Lagrangian are unchanged. This task decides which step is saved
     as the best checkpoint, and therefore when the cycle-based stop rule
@@ -707,25 +579,18 @@ for shear.
     $\sigma/H$; Bell's spaceship has expansion carried entirely by the shift
     terms); selection prefers lower $S$ regardless of which terms differ;
     resume restores the best $S$ and step; a resumed run logs each step once.
-  - **Sequencing:** lands before the absolute density parameterization and
-    the expansion band (Task 4.12), so every run that tests those is judged
+  - **Sequencing:** lands before the absolute density parameterization
+    (Task 4.8) and the expansion band (Task 4.17), so every run that tests
+    those is judged
     by $S$.
   - **Success Criterion:** the best checkpoint is the step with the lowest
     $S$, and its per-term breakdown states in accuracy units how far the
     geometry sits from the supernova data and from each physical condition.
-  - **Score noise [FUTURE]:** $S$ swings by two orders of magnitude between
-    logged steps. The shear and contraction ratios divide by $H^2$, so the
-    few CMB points where $H$ is near zero dominate the mean, and the 50
-    points are redrawn every step. Taking the minimum of that series favours
-    lucky draws over better geometry. Possible remedies, for selection only:
-    evaluate $S$ on a fixed point set so changes reflect the model; use a
-    median or trimmed mean over points to contain the near-zero-$H$ tail.
-    Raising the point count (Task 4.11) helps once the tail is contained.
 
-- **Task 4.14: Physical Constraints from Step Zero [FUTURE]**
+- **Task 4.10: Physical Constraints from Step Zero [FUTURE]**
   - **Scope:** the five inequality constraints, which are the weak energy
     condition, the three CMB priors (expansion, isotropy, homogeneity) and the
-    present-day expansion band (Task 4.12). This task sets their violation
+    present-day expansion band (Task 4.17). This task sets their violation
     measures, their Augmented Lagrangian starting state, the adaptive
     scheduler's bounds and the matching selection-score terms. The
     field-equation residual keeps its fixed weight `w_efe`.
@@ -739,11 +604,11 @@ for shear.
       through the scheduler's $\times 5$ bumps at stalled checks, the first at
       step 1000. In the part-5 run the boundary contraction gave way only at
       step 7000, at $w = 15{,}625$.
-    - The absolute density run (Task 4.12) left the boundary at
+    - The absolute density run (Task 4.8) left the boundary at
       $\sigma/H \approx 4$ with one axis contracting, under constraints that
       carried almost no force at that point in the run.
     - The selection score's shear and contraction ratios divide by $H^2$, so
-      CMB points with $H$ near zero dominate it (Task 4.13, Score noise).
+      CMB points with $H$ near zero dominate it (Task 4.19).
   - **Why the constraints stay Augmented Lagrangian:** blog post 3 showed that a
     fixed-weight energy-condition penalty settles on a compromise: the
     optimizer keeps a violation that helps the supernova fit and pays its fixed
@@ -773,7 +638,7 @@ for shear.
     | Shear | CMB boundary | $\sigma^2 / (H^2 + \sigma^2 + H_{floor}^2)$ | $[0, 1)$ | $10^{-10}$ |
     | Expansion | CMB boundary | $\sum_i \max(0, -H_i)^2 / (\sum_i H_i^2 + H_{floor}^2)$ | $[0, 1]$ | $10^{-10}$ |
     | Homogeneity | CMB boundary | $\sqrt{\sum_k \sum_{\mu\nu} (\partial_k g_{\mu\nu})^2}$ | $\ge 0$ | $10^{-5}$ |
-    | Energy conditions | EFE points | $\max(0, -R_{\mu\nu} u^\mu u^\nu) + \max(0, -R)$ (Task 4.18) | $\ge 0$ | $0$ |
+    | Energy conditions | EFE points | $\max(0, -R_{\mu\nu} u^\mu u^\nu) + \max(0, -R)$ (Task 4.14) | $\ge 0$ | $0$ |
     | Expansion band | observer, $t = 1$ | $\max(0, H_{lo} - H_{obs})/H_{lo} + \max(0, H_{obs} - H_{hi})/H_{hi}$ | $\ge 0$ | $0$ |
 
     - Shear and expansion: $f \approx (\sigma/H)^2$ and the squared
@@ -796,7 +661,7 @@ for shear.
       the spatial weighting of section 5.7 (see WEC outside the spatial
       weighting, below).
     - Expansion band: $H_{obs}$ is the comoving $H_{mean}$ at the observer,
-      $(1, 0, 0, 0)$, from `get_cosmology_today()`; Task 4.12 gives the
+      $(1, 0, 0, 0)$, from `get_cosmology_today()`; Task 4.17 gives the
       reason for a single point. $H_{lo}, H_{hi} = 60, 80$ km s⁻¹ Mpc⁻¹,
       converted to code units by an explicit factor ($0.2001$, $0.2669$). A
       static universe scores 1. The rest of the slice is unconstrained, so a
@@ -808,7 +673,7 @@ for shear.
     - CMB priors and expansion band: $w_0 = 100$. A full violation
       ($c = 1$) costs 50 at step 0, the same as `w_sn * l_sn` at
       $\chi^2/N = 5$.
-    - Energy conditions (Task 4.18): $w_0 = 100$. The violation is
+    - Energy conditions (Task 4.14): $w_0 = 100$. The violation is
       unbounded, and of order 1 early in training, while the supernova term
       shapes the geometry fastest; there it costs about 50, as a full CMB
       violation does.
@@ -828,7 +693,7 @@ for shear.
     of $H_{obs}$ outside the band and $\sigma_H = 1.04$ km s⁻¹ Mpc⁻¹
     ($0.00347$ code units), the SH0ES uncertainty. The shear and expansion
     terms are bounded at $10^{10}$, which contains the near-zero-$H$ tail
-    described under Score noise (Task 4.13); the per-step redraw of the CMB
+    described in Task 4.19; the per-step redraw of the CMB
     points remains.
   - **Implementation:**
     - `l_expand`, `l_shear`, `l_spatial` and `l_wec` keep their names with the
@@ -862,7 +727,7 @@ for shear.
     steps 13,000 and 15,000, when its own pressure barely changed and the
     homogeneity and shear weights rose. $H_{obs}$ stopped rising at $\approx 0.034$ (14% of
     $H_0$) around step 10,000.
-  - **WEC outside the spatial weighting [COMPLETED]:**
+  - **WEC outside the spatial weighting:**
     - **Mechanism:** the WEC penalty is added to the EFE residual before
       the per-point homoscedastic weighting
       $\tfrac12 e^{-2W} L + W$ (section 5.7). The optimum
@@ -920,12 +785,13 @@ for shear.
     11,000) without falling; with $\lambda$ rising by $\approx w c = 300$ per
     check, their penalties came to dominate the loss, `l_sn` rose from 0.49
     to 2–4 and `l_sn_cover` from $2 \times 10^{-5}$ to $\sim 10^{-2}$. The
-    success criterion below fails on this point. Task 4.15 changes the
+    success criterion below fails on this point. Task 4.11 changes the
     homogeneity term's scale, so the diagnosis follows it.
   - **Sequencing:** stage one, then WEC outside the spatial weighting, then
-    Tasks 4.15 and 4.16 together, then the energy conditions of the comoving
-    matter (Task 4.18), then the EFE sampling around the observer (Task
-    4.17), then the expansion band.
+    Tasks 4.11 and 4.12 together, then the energy conditions of the comoving
+    matter (Task 4.14), then the EFE sampling around the observer (Task
+    4.13), then the field equations as a constraint (Task 4.15), then the
+    expansion band (Task 4.17).
     - Stage one: the violation measures, starting state, scheduler bounds
       and score terms for the four existing constraints, with a run to
       confirm that starting at $w_0$ trains stably. The case for a real
@@ -934,26 +800,37 @@ for shear.
       model off Minkowski.
     - WEC outside the spatial weighting, on a fresh run, checked against
       the $W$ prediction.
-    - Observer scale normalisation (Task 4.15) and the luminosity distance
-      from the ray bundle (Task 4.16), on one fresh run. Until both land,
+    - Observer scale normalisation (Task 4.11) and the luminosity distance
+      from the ray bundle (Task 4.12), on one fresh run. Until both land,
       the supernova term compares the data with a coordinate distance, so
       no run's metric can be read as a fit to the data.
-    - The energy conditions of the comoving matter (Task 4.18), on a fresh
+    - The energy conditions of the comoving matter (Task 4.14), on a fresh
       run. They close the gravitational-redshift route the run with Tasks
-      4.15 and 4.16 took, and show whether the supernovae then choose
+      4.11 and 4.12 took, and show whether the supernovae then choose
       expansion.
-    - EFE sampling around the observer (Task 4.17), on a fresh run. The
-      first run with Task 4.18 kept its lapse maximum at the observer, where
-      one or two EFE points land per step.
-    - The expansion band joins the set on the same mechanism. Its edges are
-      fixed by local measurements. Landing it last shows what the
-      supernovae and the energy conditions do to $H_{obs}$ without it.
+    - EFE sampling around the observer (Task 4.13), on a fresh run. The
+      first run with Task 4.14 kept its lapse maximum at the observer, where
+      one or two EFE points land per step. Its CMB boundary density lands
+      with Task 4.15's run.
+    - The field equations as a constraint (Task 4.15), on a fresh run. In
+      the run with Task 4.13 the energy violation fell while the
+      fixed-weight field-equation residual rose.
+    - Task 4.16 goes ahead on its own evidence. Its trigger can be measured
+      on any checkpoint, and its change lands on the next fresh run after it
+      fires.
+    - The expansion band (Task 4.17) joins the set on the same mechanism.
+      Its edges are fixed by local measurements. Landing it last among the
+      constraints shows what the supernovae and the physical conditions do
+      to $H_{obs}$ without it.
+    - EFE sampling along the past light cone (Task 4.18) goes ahead if, in
+      the runs with Tasks 4.15 and 4.17, the residual or the energy
+      violation concentrates on the light cone outside the observer tier.
   - **Success Criterion:** every constraint carries force from step 0;
     $H_{obs}$ enters $[0.200, 0.267]$; the CMB shear and expansion fractions
     fall towards tolerance without any weight reaching `MAX_W`; `l_sn` holds
     a genuine fit with `l_sn_cover` at zero.
 
-- **Task 4.15: Observer Scale Normalisation, $a_0 = 1$ [COMPLETED]**
+- **Task 4.11: Observer Scale Normalisation, $a_0 = 1$ [COMPLETED]**
   - **Goal:** fix the overall spatial scale of the metric by the convention
     $\det h = 1$ at the observer today, $(1, 0, 0, 0)$. One coordinate unit
     is then 1 Gpc of proper length at the observer, and $\kappa\rho_0$ is the
@@ -970,7 +847,7 @@ for shear.
       $\det h_{obs} = 1$, and the reported $\Omega_m$ uses $\kappa\rho_0$.
     - Distances: `get_luminosity_distance` returns $(1 + z)\,r$ with $r$ the
       coordinate radius in Gpc, which is the flat FLRW $(1 + z)\,a_0 r$ at
-      $a_0 = 1$. Task 4.16 computes the distance from the ray bundle as a
+      $a_0 = 1$. Task 4.12 computes the distance from the ray bundle as a
       proper length, and $a_0 = 1$ sets its unit: one code unit is 1 Gpc of
       proper length at the observer.
 
@@ -1015,19 +892,19 @@ for shear.
     weighting of section 5.6, and the homogeneity term depends on the scale
     through $a(t{=}{-4}) / a_0$. Both still favour a smaller $a / a_0$ away
     from the observer, which is more expansion since that point and is
-    constrained by the supernova redshifts. Whether the logged EFE and the
-    unweighted residual fall together shows whether that pull is material,
-    and Task 4.19 acts on the result.
+    constrained by the supernova redshifts. Task 4.15 removes $\gamma$ from
+    the trained residual. Task 4.16 measures whether the homogeneity term's
+    pull is material and acts on the result.
   - **Tests:** $\det h = 1$ at $(1, 0, 0, 0)$ for a randomly initialised
     model; scaling the raw network's spatial block by any $c$ leaves the
     returned metric unchanged; an FLRW metric with $a(1) \neq 1$ is returned
     with $a(1) = 1$ and the same $H(t)$; the signature stays $(-, +, +, +)$.
-  - **Resumption:** lands with Task 4.16 on a fresh run. Every existing
+  - **Resumption:** lands with Task 4.12 on a fresh run. Every existing
     checkpoint has $a_0 \neq 1$, and normalising it changes its metric.
   - **Success Criterion:** `a_mean` at $t = 1$ in the notebook reads 1;
     the observer's density lies in $[\kappa\rho_b, \kappa\rho_m]$.
 
-- **Task 4.16: Luminosity Distance from the Ray Bundle [COMPLETED]**
+- **Task 4.12: Luminosity Distance from the Ray Bundle [COMPLETED]**
   - **Goal:** each supernova's $d_L$ is the model's own luminosity
     distance, valid in any metric the network produces.
   - **Problem:** `src/physics/geodesics.py` uses FLRW forms in four places.
@@ -1089,7 +966,7 @@ for shear.
       comoving $u_\mu$, shift included.
     - BAO: $D_M = (1 + z)\,d_A$ along each ray. $D_H$ keeps its form.
   - **Interactions:**
-    - With Task 4.15: $d_A$ is a proper length, so a uniform rescaling of
+    - With Task 4.11: $d_A$ is a proper length, so a uniform rescaling of
       $g_{ij}$ changes every $d_L$ and the supernovae measure the scale. The
       convention $a_0 = 1$ fixes the unit, and the density bound needs it in
       any case.
@@ -1109,20 +986,22 @@ for shear.
     - FLRW resliced by $t = t' - c\,x$, which keeps every comoving worldline
       and gives the metric a shift, gives the same $z$ and $d_L$ as without
       it.
-  - **Resumption:** lands with Task 4.15 on a fresh run.
+  - **Resumption:** lands with Task 4.11 on a fresh run.
   - **Success Criterion:** the three tests pass, and `l_sn` is computed from
     the area distance in training.
 
-- **Task 4.17: EFE Sampling Around the Observer [FUTURE]**
+- **Task 4.13: Collocation Sampling Around the Observer and at the CMB Boundary [FUTURE]**
   - **Goal:** the EFE residual and the energy conditions are checked densely
-    where every supernova ray starts.
+    where every supernova ray starts, and the CMB boundary terms are
+    measured on enough points that their checks reflect the model and not
+    the draw.
   - **Problem:** the EFE points are uniform in $[-1, 1]^3$, in two time
     tiers (section 5.5). The region within 0.2 Gpc of the observer at
     $t > 0.5$ holds about 0.15% of them: one or two points per step. The
     supernova term uses the metric there on every step, since every ray
     starts at the observer, and the physics terms see it on almost none. A
     violation confined to that region costs little in a mean over the box.
-  - **Measured:** the first run with Task 4.18 (energy starting weight 100),
+  - **Measured:** the first run with Task 4.14 (energy starting weight 100),
     best checkpoint (step 1896), on CPU.
     - At the observer: $R_{\mu\nu} u^\mu u^\nu = -8.46$, a violation of 8.5.
       Raychaudhuri's equation for the comoving observers,
@@ -1137,7 +1016,7 @@ for shear.
     - Over 2000 points drawn as the EFE sampler draws them, the mean
       violation is 0.26, the logged `l_energy`, and
       $R_{\mu\nu} u^\mu u^\nu < 0$ at 57.8% of points (87.6% at step 5631 of
-      the run with Tasks 4.15 and 4.16). Three of the 2000 lie within
+      the run with Tasks 4.11 and 4.12). Three of the 2000 lie within
       0.2 Gpc of the observer at $t > 0.5$.
 
     The constraint acts across the box, and the lapse maximum at the
@@ -1157,16 +1036,38 @@ for shear.
     from 1/1000 to 1/1200. Section 5.5 gains the tier. The sampler becomes
     a function of the PRNG key, so it can be tested. The cost is 20% more
     EFE evaluations per step.
+  - **CMB boundary density:** `N_cmb = 50`, the CMB boundary slice's point
+    count, is 20x sparser than the 1000 box points, though both cover the
+    same $[-1, 1]^3$ cube. The slice's narrow time window,
+    $t \in [-4.0, -3.990]$, justifies fewer _time_ samples, not fewer
+    _spatial_ ones. The time and space samples are concatenated row by row,
+    so they share one count, and the spatial coverage is as sparse as the
+    temporal. The shear, expansion and homogeneity constraints, the
+    scheduler's checks on them, and the selection score's CMB terms
+    (Task 4.9) are means over these 50 points, redrawn every step, and
+    localized lumps at the boundary can fall between them. The energy
+    conditions use the EFE points and are unaffected.
+    - Change: either (a) raise `N_cmb` as a shared count (about 200 gives a
+      modest noise reduction; 1000 matches the box's spatial density at 20x
+      the CMB compute), or (b) broadcast a small set of time locations
+      across a larger, independently sized spatial batch. The CMB sampler
+      joins the EFE samplers in `src/training/sampling.py`.
+    - Lands on the next fresh run, Task 4.15's. The first run of this task
+      has the observer tier alone.
   - **Tests:** the tier has shape $(200, 4)$, every $t$ lies in $[0, 1]$,
     every spatial radius in $[0, 0.5]$, and the median radius of a large
-    draw is close to 0.25.
+    draw is close to 0.25. The CMB points lie in the boundary slice and the
+    box, in the configured number.
   - **Resumption:** adds no state. Lands with a fresh run.
   - **Success Criterion:** at the best checkpoint,
     $R_{\mu\nu} u^\mu u^\nu \ge 0$ within 0.2 Gpc of the observer at
     $t = 1$, measured as above, and the lapse maximum there is gone. Task
-    4.20 extends the coverage along the past light cone.
+    4.18 extends the coverage along the past light cone. At the CMB
+    boundary, `l_spatial`'s achieved minimum and variance measurably change
+    (in either direction) at the higher count, and the step-to-step spread
+    of the score's CMB terms at a fixed training state shrinks.
 
-- **Task 4.18: Energy Conditions of the Comoving Matter [COMPLETED]**
+- **Task 4.14: Energy Conditions of the Comoving Matter [COMPLETED]**
   - **Goal:** the energy-condition constraint tests conditions that dust
     satisfies, evaluated for the comoving matter, so a stress the model's
     matter cannot supply carries the constraint's price.
@@ -1188,7 +1089,7 @@ for shear.
     gives every source a gravitational redshift, needs
     $R_{\mu\nu} u^\mu u^\nu < 0$ there. Dust with the field equations
     holding has $R_{\mu\nu} u^\mu u^\nu = \kappa\rho / 2 \ge 0$.
-  - **Measured:** the run with Tasks 4.15 and 4.16, evaluated on CPU.
+  - **Measured:** the run with Tasks 4.11 and 4.12, evaluated on CPU.
     - At the best checkpoint (step 5631), at the observer: $R = 14.9$,
       $R_{\mu\nu} u^\mu u^\nu = -7.4$, $\kappa\rho = 0.045$ against the
       model's dust density of $0.020$ there, $\kappa p = -4.9$, and
@@ -1213,7 +1114,7 @@ for shear.
     trace term keeps the points it catches and the strong term misses. Both
     are zero for dust with the field equations holding. The constraint keeps
     its Augmented Lagrangian state and its place outside the spatial
-    weighting, and starts at $w_0 = 100$ (Task 4.14, starting state). `get_efe_loss` already forms
+    weighting, and starts at $w_0 = 100$ (Task 4.10, starting state). `get_efe_loss` already forms
     $R_{\mu\nu}$, so the cost is one contraction per point. The constraint
     is named `energy`: `l_energy` in the metrics log, and `energy` in the
     checkpoint's constraints and in the selection score.
@@ -1235,27 +1136,200 @@ for shear.
     including the observer. What the supernovae then do to $H_{obs}$ and to
     the lapse profile is the run's result.
 
-- **Task 4.19: Scale-Independent Residual Weighting [FUTURE, conditional]**
-  - **Goal:** the EFE and homogeneity terms give no reward for a smaller
-    $a / a_0$ away from the observer.
-  - **Trigger:** the measurement in Task 4.15's open item. On checkpoints
-    of the first run with Tasks 4.15 and 4.16, evaluate the EFE residual
-    over the collocation points with and without $\gamma$. If both fall
-    together, the pull is immaterial and this task closes unused. If the
-    logged EFE falls while the unweighted residual holds or rises, the
-    model is lowering the trained number through $a / a_0$, and the task
-    goes ahead.
-  - **Change:** decided by which term carries the pull: the $\gamma$
-    weighting of section 5.6, the homogeneity term's dependence on the
-    metric's scale, or both.
-  - **Success Criterion:** the logged EFE and the unweighted residual fall
+- **Task 4.15: The Field Equations as a Constraint [FUTURE]**
+  - **Goal:** a finished run satisfies the field equations to the selection
+    score's tolerance, 1% of the local matter term, while the weighted
+    residual keeps shaping the geometry during training.
+  - **Problem:** the field-equation residual is the one physical condition
+    with a fixed weight (Task 4.10, scope), and it sits inside the spatial
+    weighting of section 5.7, where at the optimal $W$ a larger residual
+    costs $\tfrac12 \ln L$. Every other condition is an Augmented Lagrangian
+    constraint whose $\lambda$ accumulates and whose weight escalates when
+    progress stalls. Against those rising prices the residual is the
+    cheapest term to give up, and Task 4.10's argument for the constraints
+    applies to it: a fixed weight makes it negotiable. The energy conditions
+    (Task 4.14) test the stress the residual leaves behind; the residual
+    measures that stress directly, in every component, including the
+    anisotropic stress Task 4.14 does not cover.
+  - **The fixed weight's reasons:** section 5.2.1 keeps the physics soft
+    because a physics-heavy start collapsed to Minkowski, and section 5.7
+    weights the residual because stiff regions near the CMB boundary
+    dominated a plain mean. Minkowski now carries an EFE residual of
+    $\kappa\rho_0$ and the supernova coverage penalty (Task 4.10). The dust
+    density dilutes with the model's own volume, $\kappa\rho_0 / \sqrt{\det h}$,
+    and in the run with Task 4.13 the mean scale factor at the observer
+    changes by 4% over the whole history. In that run $W$ lies between
+    $-0.43$ and $0.21$ at $t = 0$ and $t = 1$, so the weighting changes the
+    residual's price by a factor of at most about 2 there.
+  - **Measured:** the run with Task 4.13, to step 2620.
+    - In 200-step means, `l_phys` fell from 0.50 to 0.235 by steps
+      1000–1200 and then rose in every window, to 0.615 at steps 2600–2620.
+      Over the same run `l_energy` fell from 0.99 to 0.29 and `l_sn` from
+      9.4 to 1.7. The residual is the only term that rose.
+    - The rise began as $\kappa\rho_0$ climbed from the baryon floor to the
+      total-matter ceiling, between steps 1200 and 1500.
+    - The selection score's EFE term, the mean of $(\text{residual} /
+      \kappa\rho)^2$ in units of $10^{-4}$, was $1.28 \times 10^6$ at the
+      best checkpoint at step 1442 and $3.22 \times 10^6$ at step 2612: a
+      root-mean-square ratio of 11 and 18, against a tolerance of $0.01$.
+    - At the observer at step 1442, the effective density
+      $G_{\mu\nu} u^\mu u^\nu = \kappa\rho$ is $-1.46$ against the dust's
+      $0.047$, and $\kappa p = -3.42$ against 0.
+  - **Change:**
+    - A fifth Augmented Lagrangian constraint, `efe`, on the EFE points. Its
+      per-point measure is the selection score's ratio, unsquared:
+      $f = \sqrt{\overline{(G^\mu{}_\nu - \kappa T^\mu{}_\nu)^2}} / \kappa\rho$,
+      the root-mean-square over the 16 mixed components of the residual,
+      over the local dust density. The constraint is the linear hinge
+      $c = \max(0, f - \epsilon)$ with $\epsilon = 10^{-2}$, `SIGMA_EFE`. The
+      measure is unbounded for the reason Task 4.10 gives for the energy
+      conditions: a bounded fraction saturates where the residual is many
+      times $\kappa\rho$ and leaves those points unpushed.
+    - The penalty $\lambda c + \tfrac12 w c^2$ is averaged over the EFE
+      points and sits outside the spatial weighting, alongside the energy
+      penalty in `physics_loss`.
+    - The weighted residual stays, at its fixed weight `w_efe` inside the
+      weighting. It shapes the geometry from step 0 and keeps $W$'s
+      curriculum; the constraint decides where a run ends.
+    - The trained residual drops the $\gamma$ factor of section 5.6. With
+      $a_0$ fixed, $\gamma = (a / a_0)^6$ (Task 4.11, open), so it discounts
+      the residual wherever space is smaller than at the observer, and
+      lowers the trained number there without improving the field
+      equations. The weighted term, the constraint and the selection score
+      then measure the same residual. Section 5.6 drops $\gamma$ from the
+      residual.
+    - Starting state: $\lambda_0 = 0$, and $w_0$ by Task 4.10's rule, that
+      the violation early in training costs about 50:
+      $w_0 = 100 / \bar c^2$. With $\kappa\rho$ at the baryon floor,
+      $\bar c$ can reach about 100 early in a run, so $w_0$ is of order
+      $10^{-2}$ to 1, set from the first steps of a short run. The floor is
+      $w_0$ and the cap `MAX_W`, so the scheduler's $\times 5$ bumps at
+      stalled checks carry the weight up by four to six orders of
+      magnitude over several thousand steps. The constraint is soft through
+      the early exploration by construction and firm at the end.
+    - `l_efe`, the mean violation, joins the loss terms in
+      `training_metrics.csv`; penalty events go to the sidecar.
+      `ConstraintStates` gains `efe`. The selection score's EFE term is
+      unchanged: it measures the same ratio against the same tolerance.
+  - **Interactions:**
+    - Energy conditions (Task 4.14): at $f \le \epsilon$ the effective
+      stress-energy is the dust's to within a few percent of its density,
+      so the strong and trace conditions hold to that accuracy. The energy
+      constraint stays as a direct check on their sign.
+    - Sampling (Tasks 4.13 and 4.18): the constraint holds where the points
+      are.
+    - Matter density: $f$ divides by the local dust density, so a larger
+      $\kappa\rho_0$ lowers $f$ for the same residual. The total-matter
+      ceiling bounds it.
+    - Task 4.16: with $\gamma$ gone from the residual, the homogeneity term
+      carries the remaining dependence on $a / a_0$.
+  - **Tests:**
+    - Einstein–de Sitter dust with $\kappa\rho_0$ matching the geometry:
+      $f = 0$.
+    - The same geometry with $\kappa\rho_0$ doubled: $f = 1/8$.
+    - Minkowski with $\kappa\rho_0 > 0$: $f = 1/4$.
+    - The trained residual of an FLRW metric at a point with $a \neq 1$
+      equals its residual without $\gamma$.
+    - The penalty sits outside the spatial weighting: raising $w$ by
+      $\Delta w$ raises the loss by $\tfrac12 \Delta w\, \overline{c^2}$.
+    - Resume restores the `efe` state.
+  - **Resumption:** adds `efe` to the checkpoint's constraints. Lands with a
+    fresh run.
+  - **Success Criterion:** at the best checkpoint, $f \le 10^{-2}$ across
+    the EFE points, the observer tier included, so `l_efe` is 0. The
+    supernova fit, $H_{obs}$ and the lapse profile under it are the run's
+    result.
+
+- **Task 4.16: Scale-Independent Homogeneity Measure [FUTURE, conditional]**
+  - **Goal:** the homogeneity term gives no reward for a smaller
+    $a(t{=}{-4}) / a_0$.
+  - **Problem:** the homogeneity measure is the amplitude of the metric
+    components' coordinate gradients (Task 4.10). With $g_{ij} \propto a^2$,
+    it shrinks with the scale factor at the CMB boundary, so a smaller
+    $a(t{=}{-4}) / a_0$ lowers it without making the boundary any more
+    homogeneous (Task 4.11, open).
+  - **Trigger:** on checkpoints of any run since Task 4.11, evaluate the
+    homogeneity measure as trained and as the fractional metric
+    perturbation per unit proper length. If the two fall together, the
+    pull is immaterial and this task closes unused. If the trained measure
+    falls while the fractional one holds or rises, the task goes ahead.
+  - **Change:** the homogeneity measure becomes the fractional metric
+    perturbation per unit proper length. The Sachs–Wolfe $10^{-5}$ bounds a
+    fractional perturbation, so the tolerance keeps its value. The
+    homogeneity constraint has an open problem at the cap (Task 4.10), and
+    the run with this change reads both.
+  - **Tests:** an FLRW metric scores 0 at any $a$; a perturbed FLRW metric
+    scores the same at every uniform rescaling of $g_{ij}$.
+  - **Resumption:** changes a constraint's measure, so its state does not
+    carry over. Lands with a fresh run.
+  - **Success Criterion:** the trained and fractional measures fall
     together.
 
-- **Task 4.20: EFE Sampling Along the Past Light Cone [FUTURE]**
+- **Task 4.17: Present-Day Expansion Band and Isotropy [FUTURE]**
+  - **Goal:** the expansion rate at the observer today lies within the
+    locally measured range, and is isotropic to the precision of local
+    galaxy surveys.
+  - **Change:** a two-sided hinge on $H_{mean}$ at the observer,
+    $(t, x, y, z) = (1, 0, 0, 0)$, over $[60, 80]$ km s⁻¹ Mpc⁻¹, or
+    $[0.200, 0.267]$ in code units. It is exactly zero inside the band,
+    joins the Augmented Lagrangian set alongside the CMB priors, and adds a
+    term to the selection objective (Task 4.9). `get_cosmology_today()`
+    already computes the required quantity. Its violation measure, starting
+    weight, score term, implementation and tests are specified in Task 4.10.
+  - **What it assumes.** The SH0ES value is a local distance ladder:
+    geometric anchors calibrate Cepheids, Cepheids calibrate Type Ia
+    absolute magnitudes, and $H_0$ is the velocity-distance slope over
+    $0.01 < z < 0.15$. Homogeneity enters only through peculiar-velocity
+    corrections and local density contrast, both bounded at the 1-2% level.
+    The Hubble-flow fit fixes the deceleration parameter at the
+    $\Lambda$CDM value $q_0 = -0.55$; a shift of $0.5$ in $q_0$ moves $H_0$
+    by about 2%, well inside the band's $\pm 14\%$.
+  - **Where it applies.** For any spacetime, the distance-redshift relation
+    of comoving sources near a comoving observer is
+    $cz \approx d\,(\theta/3 + \sigma_{ij} n^i n^j)$ at the observer
+    (Kristian & Sachs 1966). The shear term is a quadrupole on the sky, so
+    the sky-averaged slope that SH0ES measures is $\theta/3$ at the
+    observer's own point. The band therefore constrains that single point.
+    An average over a spatial volume would identify the measured $H_0$ with
+    the volume-averaged expansion rate, which differs from it in an
+    inhomogeneous universe by the backreaction this project tests. The
+    higher-order terms over the fitted redshift range are of order a few
+    percent, inside the band.
+    (The Planck $67.4$ is the model-dependent figure, inferred from the
+    sound horizon under $\Lambda$CDM.) A band also carries no information
+    the data lacks — the slope of $\mu(z)$ in Pantheon+ _is_ $H_0$, and the
+    model is already told 1701 times. It governs which channel carries it.
+  - **Why it concedes nothing under test.** This project asks whether
+    inhomogeneity can account for cosmic _acceleration_ without dark energy.
+    Expansion at roughly 70 km s⁻¹ Mpc⁻¹ is measured and was never the
+    contested claim; $\Lambda$ is. Note the asymmetry with the $\Omega_m$
+    clip that the absolute density parameterization removes: $\Omega_m$
+    constrains what the universe is made of, which is under test, where $H$
+    constrains how fast it expands, which is not.
+  - **Isotropy today.** All-sky surveys of the local universe (e.g.
+    [2MASS](https://www.ipac.caltech.edu/2mass/)) find the distribution of
+    matter and expansion isotropic to within roughly 1% to 2%. A second
+    hinge at the observer today, $(1, 0, 0, 0)$, bounds the spread of the
+    directional rates,
+    $f_{iso} = \sqrt{\tfrac13 \sum_i (H_i - H_{mean})^2} / \max(H_{mean}, H_{lo})$,
+    at a tolerance of $0.02$. By the relation above, $H_i - H_{mean}$ is the
+    shear's contribution along axis $i$, so this is the same single-point
+    measurement as the band, and small anisotropic solutions stay
+    admissible. The floor $H_{lo}$ keeps the ratio bounded while $H_{mean}$
+    is below the band. It joins the Augmented Lagrangian set with the band,
+    at the band's starting weight.
+  - **Sequencing:** last among the constraints (Task 4.10, sequencing), so
+    the runs before it show what the supernovae and the physical conditions
+    do to $H_{obs}$ without it.
+  - **Success Criterion:** $H_{mean}(t{=}1)$ lands inside
+    $[0.200, 0.267]$ and $f_{iso} \le 0.02$ there, with `l_sn` holding a
+    genuine fit and `l_sn_cover` at zero.
+
+- **Task 4.18: EFE Sampling Along the Past Light Cone [FUTURE]**
   - **Goal:** the EFE residual and the energy conditions are checked on the
     same points of spacetime the supernova term uses.
   - **Problem:** the supernova distances depend on the metric along the
-    observer's past light cone. Task 4.17 covers the cone's apex with a
+    observer's past light cone. Task 4.13 covers the cone's apex with a
     ball of fixed radius in coordinates. The cone itself lies wherever the
     metric puts it, and beyond the ball it gets the box's coverage.
   - **Change:** the ray tracer returns the positions along each traced
@@ -1264,6 +1338,80 @@ for shear.
     then follows the cone out to the furthest supernova in the batch.
   - **Success Criterion:** along the rays, $R_{\mu\nu} u^\mu u^\nu \ge 0$
     and the EFE residual matches its level elsewhere in the box.
+
+- **Task 4.19: Selection Score Noise [FUTURE]**
+  - **Problem:** $S$ swings by two orders of magnitude between logged
+    steps. The shear and contraction ratios divide by $H^2$, so the few CMB
+    points where $H$ is near zero dominate the mean, and the 50 points are
+    redrawn every step. Taking the minimum of that series favours lucky
+    draws over better geometry. Task 4.10 bounds the shear and expansion
+    terms at $10^{10}$, which contains the tail; the per-step redraw
+    remains.
+  - **Change:** for selection only, one or both of: evaluate $S$ on a fixed
+    point set so changes reflect the model; use a median or trimmed mean
+    over points to contain the near-zero-$H$ tail. Raising the point count
+    (Task 4.13) helps once the tail is contained.
+  - **Success Criterion:** $S$ at a fixed training state varies little
+    between draws, so the best checkpoint reflects the model and not the
+    draw.
+
+- **Task 4.20: Anisotropic Time-Symmetry Breaking at Init [FUTURE, conditional]**
+  - **Problem:** Minkowski is maximally symmetric (10-parameter isometry
+    group) and is therefore _not_ a neutral prior — it assumes perfect
+    homogeneity, perfect isotropy and staticity simultaneously. SIREN
+    $\omega_0$ already addressed the spatial half of this (see blog post 5);
+    the temporal half was never addressed.
+  - **Change:** seed the spatial components to grow in $t$ at _different,
+    randomly-drawn rates per axis_: that breaks staticity without assuming
+    FLRW, since expansion rate, history, anisotropy and any convergence
+    toward isotropy all remain learned. Explicitly **not** an FLRW
+    background or FLRW pretraining — both would bake in the homogeneity and
+    isotropy this project exists to interrogate, and would make Task 4.21's
+    initialization-echo ablation unanswerable.
+  - **Trigger:** the absolute density (Task 4.8) and the expansion band
+    (Task 4.17) together cannot escape the static basin.
+
+- **Task 4.21: Inhomogeneity Seed & Frequency Ablation Suite [FUTURE]**
+  - **Goal:** Rigorously verify that the discovered "Lumpyspace" geometry
+    (anisotropic shear channels and localized curvature lumps) and the derived
+    matter density ($\Omega_m \approx 0.23$) are genuine physical attractors
+    demanded by the Pantheon+ data and Einstein Field Equations, rather than
+    unearned artifacts or echoes of the spatial initialization seed.
+  - **Implementation:**
+    - **Spatial Frequency Sweep ($\omega_0$):** Train an ensemble of models
+      across a broad range of first-layer SIREN coordinate scaling factors:
+      $\omega_0 \in \{3.0, 5.0, 10.0, 15.0, 20.0, 30.0\}$. Evaluate whether
+      low frequencies (box-scale variations) and high frequencies (fine-scale
+      ripples) coalesce into the same macroscopic shear channels, or if the
+      characteristic lump scale is bounded by the initialization frequency.
+    - **Stochastic RNG Seed Ensemble:** Train replicas across varied PRNG keys
+      (`seed` $\in \{42, 1337, 2024, 7, 999\}$) to ensure the orientation,
+      dipole alignment, and backreaction dynamics are invariant to specific
+      initial pseudo-random weight configurations.
+  - **Evaluation Metrics:**
+    - Stability and convergence of $\Omega_m$ across runs.
+    - Cross-correlation of the resulting 3D shear field $\sigma^2(t, x, y, z)$
+      and Ricci scalar curvature $R(t, x, y, z)$.
+    - Supernova $\chi^2$ and distance modulus residual distributions.
+    - Early-universe CMB boundary constraint adherence ($l_{\text{expand}}$,
+      $l_{\text{shear}}$, $l_{\text{spatial}}$).
+  - **Sequencing:** once a run gives a result that satisfies the physical
+    conditions and the band, it confirms that result, before model
+    selection (Task 4.22).
+  - **Success Criterion:** The macroscopic geometry, expansion history, and
+    Pantheon+ fit remain consistent across seeds, demonstrating that the
+    lumpiness is an emergent physical necessity of inhomogeneous cosmology.
+
+- **Task 4.22: Model Selection & Final Synthesis [FUTURE]**
+  - **Goal:** Statistically determine if the inhomogeneous model is superior to
+    $\Lambda$CDM.
+  - **Implementation:**
+    - Compute the **AIC (Akaike Information Criterion)** and **BIC (Bayesian
+      Information Criterion)** for both the PINN and a standard FLRW fit.
+  - **Sequencing:** last. It compares the result the ablation confirms
+    (Task 4.21) with FLRW, so it follows every task that changes the fit.
+  - **Success Criterion:** Final determination of whether the data statistically
+    justifies a "lumpy" universe over a smooth one.
 
 ---
 
@@ -1321,18 +1469,18 @@ ensure the gradients of the physics and data losses remain in a physical
 proportion.
 
 - **The Algorithm:**
-  1.  At step $t$, compute the gradients of the model's final layer parameters
-      with respect to each individual loss component:
-      $G_{phys}(t) = \|\nabla_{\theta_{last}} (w_{phys} \mathcal{L}_{phys})\|_2$
-      and
-      $G_{data}(t) = \|\nabla_{\theta_{last}} (w_{data} \mathcal{L}_{data})\|_2$.
-  2.  Define a target ratio $\alpha$ (e.g., $\alpha = 10.0$ to bias the
-      optimizer towards physics).
-  3.  Compute the desired weight updates to bring the gradient ratio close to
-      $\alpha$:
-      $$w_{phys}(t+1) = (1 - \beta) w_{phys}(t) + \beta \left( \alpha \frac{\bar{G}(t)}{G_{phys}(t)} \right)$$
-      where $\bar{G}(t)$ is the mean gradient norm, and $\beta$ is a momentum
-      hyperparameter (e.g., $0.1$).
+  1. At step $t$, compute the gradients of the model's final layer parameters
+     with respect to each individual loss component:
+     $G_{phys}(t) = \|\nabla_{\theta_{last}} (w_{phys} \mathcal{L}_{phys})\|_2$
+     and
+     $G_{data}(t) = \|\nabla_{\theta_{last}} (w_{data} \mathcal{L}_{data})\|_2$.
+  2. Define a target ratio $\alpha$ (e.g., $\alpha = 10.0$ to bias the
+     optimizer towards physics).
+  3. Compute the desired weight updates to bring the gradient ratio close to
+     $\alpha$:
+     $$w_{phys}(t+1) = (1 - \beta) w_{phys}(t) + \beta \left( \alpha \frac{\bar{G}(t)}{G_{phys}(t)} \right)$$
+     where $\bar{G}(t)$ is the mean gradient norm, and $\beta$ is a momentum
+     hyperparameter (e.g., $0.1$).
 - **Tradeoffs:** Automatically prevents either loss from "drowning out" the
   other, stabilizing training across the entire 10,000-step cycle. However,
   computing separate gradients for each loss component adds slight
@@ -1364,7 +1512,7 @@ training when the violation becomes extremely small.
 
 - **The Algorithm:**
   1. Every constraint starts at its own $\mu_0$ with $\lambda = 0$ (Task
-     4.14). Every constraint starts at $\mu_0 = 100$. The CMB violations
+     4.10). Every constraint starts at $\mu_0 = 100$. The CMB violations
      are fractions of order 1 at most, so a full violation costs
      $\tfrac12 \mu_0 = 50$ from step 0, on a par with the supernova term.
      The energy-condition violation is unbounded, and of order 1 early in
@@ -1445,7 +1593,7 @@ remove its matter by not expanding.
 - **Dilution:** comoving dust conserves $\rho\sqrt{\det h}$, with
   $h_{ij} = g_{ij} - g_{0i}g_{0j}/g_{00}$ the spatial metric in its own rest
   frame, so the local density is $\kappa\rho_0/\sqrt{\det h}$. The metric
-  is normalised to $\det h = 1$ at the observer today (Task 4.15), so
+  is normalised to $\det h = 1$ at the observer today (Task 4.11), so
   $\kappa\rho_0$ is the observer's density and its bounds apply there.
 - **Reported:** $\Omega_m = \kappa\rho_0 / 3H_{mean}(t{=}1)^2$, derived at the
   model's own expansion rate. It runs far outside $[0, 1]$ while $H$ is
@@ -1476,6 +1624,17 @@ scheme for the training domain.
     With a span of 1.5, this yields $\approx 133$ points per unit redshift. This
     is still a massive absolute resolution bump (preventing deep-past aliasing)
     but preserves the mathematical priority of the active region.
+  - **Around the Observer (Task 4.13):** **200 points** with $t \in [0, 1]$
+    ($z \le 0.25$), at a distance from the observer's spatial position
+    uniform in $[0, 0.5]$ and a direction uniform on the sphere. Every
+    supernova ray starts here. Within 0.2 Gpc of the observer at $t > 0.5$,
+    the other two tiers put one or two points per step, and this tier about
+    40.
+
+  The active and deep-past tiers are uniform in $[-1, 1]^3$. The physics
+  terms average over
+  all 1200 points together. `src/training/sampling.py` draws them from the
+  step's PRNG key.
 
 ### 5.6 Non-Linear Coordinate Mappings & Mixed Tensor Formulation
 
@@ -1543,7 +1702,7 @@ the weighting (`physics_loss` in `src/training/loss.py`): the optimal
 $W = \tfrac12 \ln \mathcal{L}$ makes the weighted gradient
 $\tfrac12 \partial \ln \mathcal{L}$, which no constant multiple of
 $\mathcal{L}$ changes, so inside the weighting the penalty's weight and
-multiplier would have no effect (Task 4.14).
+multiplier would have no effect (Task 4.10).
 
 #### Architectural Implementation Details
 
@@ -1583,18 +1742,18 @@ Instead of purely monitoring the loss or global gradient norm (which Optax
 already loosely manages via `clip_by_global_norm`), we tie the learning rate
 directly to the constraint scheduler:
 
-1.  **Reactive Drop:** Whenever the `ConstraintManager` triggers a penalty bump
-    for _any_ physical constraint (indicating the physics residual is stubbornly
-    high), we immediately multiply the global learning rate by a decay factor
-    (e.g., $0.5$). This allows the network to carefully "tiptoe" through the
-    suddenly stiffer geometry without tearing the spacetime metric.
-2.  **Plateau Decay:** As a secondary fallback, if the total loss plateaus for
-    an extended period (e.g., 1000 steps) _without_ triggering a penalty bump,
-    we decay the learning rate to naturally anneal the optimizer into the local
-    minima.
-3.  **Implementation:** This requires refactoring the compiled `step()` function
-    in JAX to accept a dynamic `lr_multiplier` scalar as an explicit argument,
-    decoupling the optimizer from a rigid step-based Optax schedule.
+1. **Reactive Drop:** Whenever the `ConstraintManager` triggers a penalty bump
+   for _any_ physical constraint (indicating the physics residual is stubbornly
+   high), we immediately multiply the global learning rate by a decay factor
+   (e.g., $0.5$). This allows the network to carefully "tiptoe" through the
+   suddenly stiffer geometry without tearing the spacetime metric.
+2. **Plateau Decay:** As a secondary fallback, if the total loss plateaus for
+   an extended period (e.g., 1000 steps) _without_ triggering a penalty bump,
+   we decay the learning rate to naturally anneal the optimizer into the local
+   minima.
+3. **Implementation:** This requires refactoring the compiled `step()` function
+   in JAX to accept a dynamic `lr_multiplier` scalar as an explicit argument,
+   decoupling the optimizer from a rigid step-based Optax schedule.
 
 ---
 
