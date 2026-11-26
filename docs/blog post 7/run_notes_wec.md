@@ -1,7 +1,7 @@
 # Run notes: WEC outside the spatial weighting
 
 Source material for blog post 7. These notes cover one run: the WEC penalty
-moved outside the spatial weighting (Task 4.14), on top of stage one (bounded
+moved outside the spatial weighting, on top of stage one (bounded
 CMB fractions, per-constraint starting weights and floors, absolute
 $\kappa\rho_0$). The run went 12,800 steps. The best checkpoint is step 9719
 ($S = 2.33 \times 10^7$).
@@ -88,7 +88,7 @@ for each of them. Their penalties took over the loss:
 - there was no new best after step 9719.
 
 Both jumps in the loss land on the check steps where those weights went up.
-The cause of the shear plateau is not diagnosed (Task 4.14, open).
+The cause of the shear plateau is not diagnosed.
 
 ## The scale factor and the curvature at the observer
 
@@ -140,7 +140,7 @@ Consequences:
   $(1+z) \times$ coordinate radius × 1 Gpc, which is the flat FLRW
   $(1+z)\,a_0 r$ at $a_0 = 1$.
 
-Task 4.15 pins $a_0 = 1$ in the parameterisation.
+The observer scale normalisation pins $a_0 = 1$ in the parameterisation.
 
 ## Interpretation (for the post)
 
@@ -170,12 +170,12 @@ These have been in the ray tracer since it was written (2f9d33a, 2026-05-16).
   observer. That is exact only if h there is isotropic.
 - **BAO:** $D_M$ is the coordinate radius, and $D_H$ is 1/H at the spatial
   origin at the source's time. `l_bao` is 0 in this run.
-- **The fix (Task 4.16):** two deviation vectors integrated alongside each
+- **The fix:** two deviation vectors integrated alongside each
   ray give the area distance $d_A$, and $d_L = (1+z)^2 d_A$.
 
 ### Cost of the bundle ray tracer
 
-Training with the Task 4.16 ray tracer runs at far fewer steps per hour.
+Training with the bundle ray tracer runs at far fewer steps per hour.
 The extra work is in tracing the supernovae:
 
 - **Second derivatives at every solver step.** The deviation vectors evolve
@@ -192,14 +192,14 @@ The extra work is in tracing the supernovae:
   takes smaller steps there.
 - **The slowest ray sets the pace.** The supernovae are traced in parallel,
   and the batch waits for the ray that needs the most steps.
-- **The observer normalisation (Task 4.15)** evaluates the network at the
+- **The observer normalisation** evaluates the network at the
   observer inside each metric call. Within the nested derivatives of a
   solver step this adds a few small forward passes, which is minor next to
   the items above.
 
 ### The best checkpoint under the model's own luminosity distance
 
-This is the Task 4.16 diagnostic. The step-9719 checkpoint was scored on
+The step-9719 checkpoint was scored on
 GPU against all 1701 Pantheon+ supernovae. The metric is the network's
 metric as trained, before scale normalisation.
 The distance is $d_L = (1+z)^2 d_A$, and the redshift is the comoving one,

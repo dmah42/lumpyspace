@@ -41,6 +41,7 @@ from src.training.loss import (
   get_efe_loss,
   physics_loss,
 )
+from src.training.sampling import sample_efe_coords
 from src.training.scheduler import (
   START_W,
   PenaltyAction,
@@ -246,26 +247,15 @@ def train_model(
     # and t=-4 is z~999 (recombination). That is why the CMB constraints sit
     # at the far end. This mapping fixes where each constraint is applied;
     # the network learns the metric freely within it.
-    #
-    # We sample coordinates across the physical domain [-4.0, 1.0] in four
-    # spans: Supernova data ([-2.5, 1.0]), inactive range ([-3.99, -2.5]),
-    # spatial coordinates for the spatial weights ([-1.0, 1.0]), and the CMB
-    # constraints ([-4.0, -3.99]).
-    k1, k2, k3, k4 = jax.random.split(key, 4)
+    k_efe, k_cmb = jax.random.split(key)
 
-    # Span = 3.5. 800 points -> ~228 points per unit redshift
-    t_active = jax.random.uniform(k1, (800, 1), minval=-2.5, maxval=1.0)
-
-    # Span = 1.49. 200 points -> ~134 points per unit redshift
-    t_inactive = jax.random.uniform(k2, (200, 1), minval=-3.99, maxval=-2.5)
-
-    t_coords = jnp.concatenate([t_active, t_inactive], axis=0)
-    spatial_coords = jax.random.uniform(k3, (1000, 3), minval=-1.0, maxval=1.0)
-    coords = jnp.concatenate([t_coords, spatial_coords], axis=1)
+    # Field-equation and energy-condition points: the box in two time tiers,
+    # and a tier around the observer at late times (see sampling.py).
+    coords = sample_efe_coords(k_efe)
 
     # Sample narrow CMB boundary slice for deep past priors
-    t_cmb = jax.random.uniform(k4, (50, 1), minval=-4.0, maxval=-3.99)
-    spatial_cmb = jax.random.uniform(k4, (50, 3), minval=-1.0, maxval=1.0)
+    t_cmb = jax.random.uniform(k_cmb, (50, 1), minval=-4.0, maxval=-3.99)
+    spatial_cmb = jax.random.uniform(k_cmb, (50, 3), minval=-1.0, maxval=1.0)
     coords_cmb = jnp.concatenate([t_cmb, spatial_cmb], axis=1)
 
     def loss_fn(model):
