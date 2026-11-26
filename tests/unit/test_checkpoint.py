@@ -15,23 +15,29 @@ from src.training.constraints import ConstraintState
 from src.training.selection import SCORE_TERMS
 
 
-def _state(step: int, score: float) -> TrainingState:
-  constraint_state = ConstraintState(
-    lambda_val=0.1,
-    w_penalty=2.0,
-    ema_violation=0.05,
-    last_check_violation=0.06,
+def _constraint_state(i: int) -> ConstraintState:
+  return ConstraintState(
+    lambda_val=0.1 * i,
+    w_penalty=2.0 * i,
+    ema_violation=0.05 * i,
+    last_check_violation=0.06 * i,
   )
+
+
+def _state(step: int, score: float) -> TrainingState:
+  # Each constraint has its own values, so a round trip that mixed them up
+  # would not compare equal.
   return TrainingState(
     step=step,
     l_sn=0.45,
     score=score,
     score_terms={name: float(i) for i, name in enumerate(SCORE_TERMS)},
     constraints=ConstraintStates(
-      energy=constraint_state,
-      expand=constraint_state,
-      shear=constraint_state,
-      spatial=constraint_state,
+      efe=_constraint_state(1),
+      energy=_constraint_state(2),
+      expand=_constraint_state(3),
+      shear=_constraint_state(4),
+      spatial=_constraint_state(5),
     ),
   )
 
@@ -84,9 +90,12 @@ def test_load_meta_missing_score_term(tmp_path):
     load_meta(meta_path)
 
 
-def test_load_meta_missing_constraint(tmp_path):
+@pytest.mark.parametrize(
+  "name", [f.name for f in dataclasses.fields(ConstraintStates)]
+)
+def test_load_meta_missing_constraint(tmp_path, name):
   data = dataclasses.asdict(_state(step=100, score=12.5))
-  del data["constraints"]["shear"]
+  del data["constraints"][name]
   meta_path = _write(tmp_path / "missing_constraint.meta", data)
 
   with pytest.raises(ValueError, match="Missing constraint keys"):

@@ -146,7 +146,8 @@ dipole, shear is a 4D field $\sigma^2(t, x, y, z)$.
 **The Implementation (Phase 4 Spec):** To ground the metric, we enforce a
 localized prior as a strict boundary condition in the deep past
 ($t \in [-4.0, -3.990]$). Because this boundary slice is incredibly narrow, we
-will explicitly sample it using a smaller batch of `N_cmb = 50` points per step.
+will explicitly sample it using `N_cmb = 1000` points per step, the box's
+spatial density over the same $[-1, 1]^3$ (Task 4.13).
 
 At each sampled coordinate in this narrow slice, we must compute the Extrinsic
 Curvature ($K_{ij}$) and the spatial metric ($g_{ij}$):
@@ -593,7 +594,8 @@ for shear.
     present-day expansion band (Task 4.17). This task sets their violation
     measures, their Augmented Lagrangian starting state, the adaptive
     scheduler's bounds and the matching selection-score terms. The
-    field-equation residual keeps its fixed weight `w_efe`.
+    field-equation residual keeps its fixed weight `w_efe` inside the
+    spatial weighting, and Task 4.15 adds its constraint.
   - **Current constraints and their problems:**
     - The CMB losses square absolute quantities in code units:
       $\max(0, -H_i)^2$, $\max(0, \sigma^2 - 10^{-5})^2$ and
@@ -1047,11 +1049,12 @@ for shear.
     (Task 4.9) are means over these 50 points, redrawn every step, and
     localized lumps at the boundary can fall between them. The energy
     conditions use the EFE points and are unaffected.
-    - Change: either (a) raise `N_cmb` as a shared count (about 200 gives a
-      modest noise reduction; 1000 matches the box's spatial density at 20x
-      the CMB compute), or (b) broadcast a small set of time locations
-      across a larger, independently sized spatial batch. The CMB sampler
-      joins the EFE samplers in `src/training/sampling.py`.
+    - Change: `N_cmb = 1000`, one shared count that matches the box's
+      spatial density, at 20x the CMB compute. More points lower the noise
+      of the means and leave their scale unchanged, so the penalties,
+      multipliers and score terms need no rebalancing. Time and space are
+      drawn from separate keys. The CMB sampler joins the EFE samplers in
+      `src/training/sampling.py`.
     - Lands on the next fresh run, Task 4.15's. The first run of this task
       has the observer tier alone.
   - **Tests:** the tier has shape $(200, 4)$, every $t$ lies in $[0, 1]$,
@@ -1633,8 +1636,9 @@ scheme for the training domain.
 
   The active and deep-past tiers are uniform in $[-1, 1]^3$. The physics
   terms average over
-  all 1200 points together. `src/training/sampling.py` draws them from the
-  step's PRNG key.
+  all 1200 points together. The CMB boundary slice, $t \in [-4.0, -3.99]$,
+  holds 1000 points uniform in $[-1, 1]^3$, the box's spatial density.
+  `src/training/sampling.py` draws both sets from the step's PRNG key.
 
 ### 5.6 Non-Linear Coordinate Mappings & Mixed Tensor Formulation
 
@@ -1666,9 +1670,8 @@ $t=5a-4$) introduces severe optimization challenges for the PINN:
 
 #### The Problem: Non-Linear Mapping Imbalance
 
-While global parameters and physical $\gamma$ volume scaling correctly normalize
-the _physical_ density ($a^{-3}$) across the universe, we still face an internal
-gradient imbalance due to the non-linear time coordinate mapping $t(z)$. Regions
+While global parameters correctly normalize the _physical_ density ($a^{-3}$)
+across the universe, we still face an internal gradient imbalance due to the non-linear time coordinate mapping $t(z)$. Regions
 of high mathematical stiffness (e.g., early universe boundaries or sharp
 inflection points) produce massive gradients in the WEC and EFE residuals.
 Because the loss is calculated as a global average (`jnp.mean`), these stiff
@@ -1696,8 +1699,10 @@ $$\mathcal{L}_{phys} = \frac{1}{N} \sum_{i=1}^N \left( \frac{1}{2} e^{-2 W(t_i)}
    decrease $W(t)$ in the hard regions to tackle them sequentially, acting as a
    completely automated spatial curriculum.
 
-$\mathcal{L}_{residual}$ is the EFE residual alone, scaled by `w_efe`. The WEC
-Augmented Lagrangian penalty is averaged over the same points and added outside
+$\mathcal{L}_{residual}$ is the EFE residual alone, the mean square of
+$G^\mu{}_\nu - \kappa T^\mu{}_\nu$ over its 16 components, scaled by `w_efe`.
+The field-equation and energy-condition Augmented Lagrangian penalties
+(Tasks 4.15 and 4.14) are averaged over the same points and added outside
 the weighting (`physics_loss` in `src/training/loss.py`): the optimal
 $W = \tfrac12 \ln \mathcal{L}$ makes the weighted gradient
 $\tfrac12 \partial \ln \mathcal{L}$, which no constant multiple of

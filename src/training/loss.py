@@ -28,9 +28,11 @@ METRIC_SN = "l_sn"
 METRIC_SN_COVER = "l_sn_cover"
 METRIC_SPATIAL = "l_spatial"
 METRIC_ENERGY = "l_energy"
+METRIC_EFE = "l_efe"
 METRIC_MEAN_W_SPATIAL = "mean_w_spatial"
 
 CONSTRAINT_METRICS = (
+  METRIC_EFE,
   METRIC_ENERGY,
   METRIC_EXPAND,
   METRIC_SHEAR,
@@ -48,9 +50,19 @@ CMB_ACCURACY = 1e-5
 # near-static geometry.
 H_FLOOR = 1e-4
 
-# Guard for the perturbation amplitude's square root, whose gradient is
-# infinite at zero.
-_GRADIENT_SQ_FLOOR = 1e-24
+# The field equations must hold to 1% of the local matter term: an order of
+# magnitude below the ~10% density effects that inhomogeneous alternatives to
+# Lambda predict, so an effect of that size cannot be confused with an
+# unbalanced equation.
+EFE_ACCURACY = 1e-2
+
+# Small-denominator floor on the local matter term kappa * rho. Vacuum has
+# kappa rho = 0, and with this floor it scores zero on the field-equation
+# ratio.
+KAPPA_RHO_FLOOR = 1e-12
+
+# Guard for square roots, whose gradient is infinite at zero.
+_SQRT_FLOOR = 1e-24
 
 
 def apply_spatial_weight(loss_val: jnp.ndarray, w: jnp.ndarray) -> jnp.ndarray:
@@ -67,28 +79,50 @@ def augmented_lagrangian_penalty(
 
 def physics_loss(
   efe_residuals: jnp.ndarray,
-  energy_violations: jnp.ndarray,
   spatial_weights: jnp.ndarray,
   w_efe: float,
+  efe_violations: jnp.ndarray,
+  lambda_efe: jnp.ndarray,
+  w_efe_constraint: jnp.ndarray,
+  energy_violations: jnp.ndarray,
   lambda_energy: jnp.ndarray,
   w_energy: jnp.ndarray,
 ) -> jnp.ndarray:
   """
   Field-equation and energy-condition loss over the EFE points.
 
-  The spatial weighting applies to the field-equation residual alone. The
-  energy-condition Augmented Lagrangian penalty is averaged over the points
-  outside it: inside the weighting the optimal W = 1/2 ln L rises with L, and
-  the gradient 1/2 d(ln L) is unchanged by any constant multiple of L, so the
-  penalty's weight and multiplier would have no effect.
+  The spatial weighting applies to the field-equation residual alone, at the
+  fixed weight w_efe. The Augmented Lagrangian penalties of the field-equation
+  and energy-condition constraints are averaged over the points outside it:
+  inside the weighting the optimal W = 1/2 ln L rises with L, and the gradient
+  1/2 d(ln L) is unchanged by any constant multiple of L, so a penalty's
+  weight and multiplier would have no effect.
   """
   weighted_efe = jnp.mean(
     apply_spatial_weight(w_efe * efe_residuals, spatial_weights)
   )
+  efe_penalty = jnp.mean(
+    augmented_lagrangian_penalty(efe_violations, lambda_efe, w_efe_constraint)
+  )
   energy_penalty = jnp.mean(
     augmented_lagrangian_penalty(energy_violations, lambda_energy, w_energy)
   )
-  return weighted_efe + energy_penalty
+  return weighted_efe + efe_penalty + energy_penalty
+
+
+def efe_violation(
+  residual_sq: jnp.ndarray, kappa_rho: jnp.ndarray
+) -> jnp.ndarray:
+  """
+  Violation of the field equations at one point: the linear hinge
+  max(0, f - EFE_ACCURACY) on f = sqrt(residual_sq) / kappa rho, the
+  root-mean-square of G^mu_nu - kappa T^mu_nu over its 16 components relative
+  to the local matter term. f is unbounded, so the points with the largest
+  residuals keep a constant slope.
+  """
+  ratio_sq = residual_sq / jnp.maximum(kappa_rho, KAPPA_RHO_FLOOR) ** 2
+  f = jnp.sqrt(jnp.maximum(ratio_sq, _SQRT_FLOOR))
+  return jnp.maximum(0.0, f - EFE_ACCURACY)
 
 
 def energy_condition_violation(
@@ -115,8 +149,7 @@ def energy_condition_violation(
 class EfeDiagnostics(NamedTuple):
   """Per-point field-equation quantities for the selection score."""
 
-  # Mean square of G^mu_nu - kappa T^mu_nu, without the volume weighting the
-  # loss applies.
+  # Mean square of G^mu_nu - kappa T^mu_nu over its 16 components.
   residual_sq: jnp.ndarray
   # Local matter term kappa * rho.
   kappa_rho: jnp.ndarray
@@ -128,16 +161,15 @@ def get_efe_loss(
   model: MetricNN,
   coords: jnp.ndarray,
   kappa_rho_0: float,
-) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, EfeDiagnostics]:
+) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, EfeDiagnostics]:
   """
-  Computes the residual of the Einstein Field Equations:
-  G_mu_nu - 8*pi*G * T_mu_nu = 0
+  Computes the residual of the Einstein Field Equations for comoving dust,
+  G^mu_nu - kappa T^mu_nu = 0, in mixed components.
 
-  For the FLRW control, we assume a vacuum or perfect fluid.
-  Here we minimize the Einstein Tensor residual directly.
-
-  Returns (raw_residual_loss, energy_violation, w_4d, diagnostics), where
-  diagnostics feeds the selection score and plays no part in the loss.
+  Returns (residual_sq, efe_violation, energy_violation, w_4d, diagnostics):
+  the mean square residual, the field-equation and energy-condition
+  violations, and the spatial weight at the point. diagnostics feeds the
+  selection score and plays no part in the loss.
   """
   g = model(coords)
   g_inv = jnp.linalg.inv(g)
@@ -146,12 +178,6 @@ def get_efe_loss(
 
   # Einstein Tensor G_mu_nu = R_mu_nu - 0.5 * R * g_mu_nu
   g_mu_nu = r_mu_nu - 0.5 * r_scalar * g
-
-  # Matter Stress-Energy Tensor (Pressureless Dust)
-  spatial_metric = g[1:4, 1:4]
-  gamma = jnp.linalg.det(spatial_metric)
-  # Protect against negative/zero determinant during early training
-  gamma = jnp.maximum(gamma, 1e-24)
 
   # Comoving dust conserves rho * sqrt(det h), where h is the spatial metric
   # in the dust's own rest frame, so its density dilutes as 1 / sqrt(det h).
@@ -176,23 +202,25 @@ def get_efe_loss(
   t_mixed = t_mixed.at[0, 1:4].set(current_density * g[0, 1:4] / neg_g00)
 
   # Physics Residual (G^m_n - 8*pi*G * T^m_n = 0)
-  unweighted_residual = g_mixed - t_mixed
-  residual = unweighted_residual * gamma
+  residual_sq = jnp.mean(jnp.square(g_mixed - t_mixed))
 
   # Evaluate spatial weight
   w_4d = model.get_spatial_weight(coords)[0]
 
-  # Raw EFE residual
-  raw_residual_loss = jnp.mean(jnp.square(residual))
-
   energy_violation = energy_condition_violation(g, r_mu_nu, r_scalar)
 
   diagnostics = EfeDiagnostics(
-    residual_sq=jnp.mean(jnp.square(unweighted_residual)),
+    residual_sq=residual_sq,
     kappa_rho=current_density,
     energy_violation=energy_violation,
   )
-  return raw_residual_loss, energy_violation, w_4d, diagnostics
+  return (
+    residual_sq,
+    efe_violation(residual_sq, current_density),
+    energy_violation,
+    w_4d,
+    diagnostics,
+  )
 
 
 def get_data_loss(
@@ -326,7 +354,7 @@ def cmb_fractions(
   )
 
   gradient_sq = jnp.sum(jnp.square(jac_g[:, :, 1:4]))
-  gradient = jnp.sqrt(jnp.maximum(gradient_sq, _GRADIENT_SQ_FLOOR))
+  gradient = jnp.sqrt(jnp.maximum(gradient_sq, _SQRT_FLOOR))
 
   return shear, contraction, gradient
 

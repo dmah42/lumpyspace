@@ -11,7 +11,7 @@ import jax
 import jax.numpy as jnp
 import optax
 
-from src.core.metric import MetricNN, clip_matter_density
+from src.core.metric import OBSERVER_COORDS, MetricNN, clip_matter_density
 from src.training.checkpoint import (
   ConstraintStates,
   TrainingState,
@@ -23,6 +23,7 @@ from src.training.constraints import ConstraintManager
 from src.training.loss import (
   CONSTRAINT_METRICS,
   METRIC_BAO,
+  METRIC_EFE,
   METRIC_ENERGY,
   METRIC_EXPAND,
   METRIC_KAPPA_RHO_0,
@@ -41,7 +42,19 @@ from src.training.loss import (
   get_efe_loss,
   physics_loss,
 )
-from src.training.sampling import sample_efe_coords
+from src.training.sampling import (
+  N_ACTIVE,
+  N_CMB,
+  N_INACTIVE,
+  N_OBSERVER,
+  OBSERVER_RADIUS,
+  T_ACTIVE,
+  T_CMB,
+  T_INACTIVE,
+  T_OBSERVER,
+  sample_ball,
+  sample_cube,
+)
 from src.training.scheduler import (
   START_W,
   PenaltyAction,
@@ -67,8 +80,12 @@ from src.training.selection import (
 # CMB violations are fractions of order 1. The energy-condition violation, a
 # sum of curvature hinges (see energy_condition_violation), is unbounded, and
 # is of order 1 early in training, while the supernova term shapes the
-# geometry fastest.
+# geometry fastest. The field-equation violation, the residual over the local
+# matter term, is of order EFE_START_SCALE early in training, so its weight
+# starts where that violation costs about 50.
+EFE_START_SCALE = 100.0
 START_WEIGHTS = {
+  METRIC_EFE: 100.0 / EFE_START_SCALE**2,
   METRIC_ENERGY: 100.0,
   METRIC_EXPAND: START_W,
   METRIC_SHEAR: START_W,
@@ -79,6 +96,7 @@ CSV_FIELDNAMES = [
   "step",
   METRIC_LOSS,
   METRIC_PHYS,
+  METRIC_EFE,
   METRIC_ENERGY,
   METRIC_EXPAND,
   METRIC_SHEAR,
@@ -147,6 +165,7 @@ def _training_state(
     score=score,
     score_terms=score_terms,
     constraints=ConstraintStates(
+      efe=constraints[METRIC_EFE].to_state(),
       energy=constraints[METRIC_ENERGY].to_state(),
       expand=constraints[METRIC_EXPAND].to_state(),
       shear=constraints[METRIC_SHEAR].to_state(),
@@ -247,39 +266,59 @@ def train_model(
     # and t=-4 is z~999 (recombination). That is why the CMB constraints sit
     # at the far end. This mapping fixes where each constraint is applied;
     # the network learns the metric freely within it.
-    k_efe, k_cmb = jax.random.split(key)
+    k_active, k_inactive, k_observer, k_cmb = jax.random.split(key, 4)
 
     # Field-equation and energy-condition points: the box in two time tiers,
-    # and a tier around the observer at late times (see sampling.py).
-    coords = sample_efe_coords(k_efe)
+    # and a tier around the observer at late times (see sampling.py). The
+    # physics terms average over all of them together.
+    coords = jnp.concatenate(
+      [
+        sample_cube(k_active, N_ACTIVE, T_ACTIVE),
+        sample_cube(k_inactive, N_INACTIVE, T_INACTIVE),
+        sample_ball(
+          k_observer,
+          N_OBSERVER,
+          T_OBSERVER,
+          OBSERVER_COORDS[1:],
+          OBSERVER_RADIUS,
+        ),
+      ],
+      axis=0,
+    )
 
-    # Sample narrow CMB boundary slice for deep past priors
-    t_cmb = jax.random.uniform(k_cmb, (50, 1), minval=-4.0, maxval=-3.99)
-    spatial_cmb = jax.random.uniform(k_cmb, (50, 3), minval=-1.0, maxval=1.0)
-    coords_cmb = jnp.concatenate([t_cmb, spatial_cmb], axis=1)
+    # The narrow CMB boundary slice for the deep-past priors.
+    coords_cmb = sample_cube(k_cmb, N_CMB, T_CMB)
 
     def loss_fn(model):
       # Compute matter density and Omega_m today in a single pass to avoid
       # redundant AD evaluations.
       kappa_rho_0_today, omega_m_today = model.get_cosmology_today()
 
-      # 1. Physics Loss (EFE residuals & energy-condition penalties)
+      # 1. Physics Loss (EFE residuals, field-equation and energy-condition
+      # penalties)
       v_efe_loss = jax.vmap(
         lambda c: get_efe_loss(model, c, kappa_rho_0_today[0])
       )
-      l_phys_raw_vals, energy_violations, w_4d_vals, efe_diagnostics = (
-        v_efe_loss(coords)
-      )
-
-      # The 4D Spatial Curriculum weights the EFE residual point-wise; the
-      # energy-condition penalty sits outside it.
-      total_phys = physics_loss(
+      (
         l_phys_raw_vals,
+        efe_violations,
         energy_violations,
         w_4d_vals,
+        efe_diagnostics,
+      ) = v_efe_loss(coords)
+
+      # The 4D Spatial Curriculum weights the EFE residual point-wise; the
+      # field-equation and energy-condition penalties sit outside it.
+      total_phys = physics_loss(
+        l_phys_raw_vals,
+        w_4d_vals,
         w_efe,
-        lambdas["l_energy"],
-        w_penalties["l_energy"],
+        efe_violations,
+        lambdas[METRIC_EFE],
+        w_penalties[METRIC_EFE],
+        energy_violations,
+        lambdas[METRIC_ENERGY],
+        w_penalties[METRIC_ENERGY],
       )
 
       # 1.5 CMB Boundary Penalties (Deep Past)
@@ -304,6 +343,7 @@ def train_model(
 
       # Means for logging and lambda update
       l_phys = jnp.mean(l_phys_raw_vals)
+      l_efe = jnp.mean(efe_violations)
       l_energy = jnp.mean(energy_violations)
       mean_w_spatial = jnp.mean(w_4d_vals)
 
@@ -328,8 +368,8 @@ def train_model(
       )
 
       # Total Loss combines the physics loss (spatially weighted EFE + AL
-      # energy conditions)
-      # with the global data losses and CMB constraints.
+      # field equations and energy conditions) with the global data losses
+      # and CMB constraints.
       total_loss = (
         total_phys
         + cmb_penalty
@@ -340,6 +380,7 @@ def train_model(
       return total_loss, {
         METRIC_LOSS: total_loss,
         METRIC_PHYS: l_phys,
+        METRIC_EFE: l_efe,
         METRIC_ENERGY: l_energy,
         METRIC_EXPAND: l_expand,
         METRIC_SHEAR: l_shear,
@@ -394,6 +435,7 @@ def train_model(
 
     saved = state.constraints
     for k, saved_state in (
+      (METRIC_EFE, saved.efe),
       (METRIC_ENERGY, saved.energy),
       (METRIC_EXPAND, saved.expand),
       (METRIC_SHEAR, saved.shear),
@@ -494,6 +536,7 @@ def train_model(
             "step": current_step,
             METRIC_LOSS: f"{current_loss:.6e}",
             METRIC_PHYS: f"{float(metrics[METRIC_PHYS]):.6e}",
+            METRIC_EFE: f"{float(metrics[METRIC_EFE]):.6e}",
             METRIC_ENERGY: f"{float(metrics[METRIC_ENERGY]):.6e}",
             METRIC_EXPAND: f"{float(metrics[METRIC_EXPAND]):.6e}",
             METRIC_SHEAR: f"{float(metrics[METRIC_SHEAR]):.6e}",

@@ -7,8 +7,10 @@ import jax.numpy as jnp
 
 from src.core.tensors import get_ricci_tensor
 from src.training.loss import (
+  EFE_ACCURACY,
   apply_spatial_weight,
   augmented_lagrangian_penalty,
+  efe_violation,
   energy_condition_violation,
   get_bao_loss,
   get_data_loss,
@@ -90,7 +92,7 @@ def test_efe_loss_minkowski():
   coords = jnp.array([0.5, 0.0, 0.0, 0.0])
 
   kappa_rho_0_arr, _ = metric_fn.get_cosmology_today()
-  efe_loss, energy_violation, w_4d, diagnostics = get_efe_loss(
+  efe_loss, efe_viol, energy_violation, w_4d, diagnostics = get_efe_loss(
     metric_fn, coords, kappa_rho_0_arr[0]
   )
 
@@ -101,6 +103,7 @@ def test_efe_loss_minkowski():
   # Since Minkowski is flat and physical density is 0, expected EFE loss is 0
   # and the energy-condition violation is 0.
   assert jnp.allclose(efe_loss, 0.0, atol=1e-6)
+  assert jnp.allclose(efe_viol, 0.0, atol=1e-6)
   assert jnp.allclose(energy_violation, 0.0, atol=1e-6)
   # The selection-score diagnostics see the same vacuum: no residual, no
   # matter, no curvature.
@@ -221,7 +224,7 @@ def test_efe_loss_negative_curvature(monkeypatch):
   coords = jnp.array([1.0, 0.0, 0.0, 0.0])
   kappa_rho_0 = 0.1
 
-  _, energy_violation, _, _ = get_efe_loss(metric_fn, coords, kappa_rho_0)
+  _, _, energy_violation, _, _ = get_efe_loss(metric_fn, coords, kappa_rho_0)
 
   # For R = -2.0, the linear penalty raw is 2.0.
   assert jnp.allclose(energy_violation, 2.0, atol=1e-6)
@@ -255,7 +258,7 @@ def test_efe_loss_positivity(monkeypatch):
   coords = jnp.array([1.0, 0.0, 0.0, 0.0])
   kappa_rho_0 = 0.1
 
-  raw_residual_loss, energy_violation, _, _ = get_efe_loss(
+  raw_residual_loss, _, energy_violation, _, _ = get_efe_loss(
     metric_fn, coords, kappa_rho_0
   )
 
@@ -299,7 +302,7 @@ def test_efe_loss_comoving_dust_with_shift(monkeypatch):
   coords = jnp.array([0.0, 0.0, 0.0, 0.0])
   kappa_rho_0 = 0.5
 
-  raw_residual_loss, energy_violation, _, _ = get_efe_loss(
+  raw_residual_loss, _, energy_violation, _, _ = get_efe_loss(
     metric_fn, coords, kappa_rho_0
   )
 
@@ -335,7 +338,7 @@ def test_efe_density_dilutes_with_the_dust_rest_frame_volume(monkeypatch):
       return jnp.array([0.0])
 
   kappa_rho_0 = 0.5
-  _, _, _, diagnostics = get_efe_loss(
+  _, _, _, _, diagnostics = get_efe_loss(
     MetricWithShift(), jnp.zeros(4), kappa_rho_0
   )
 
@@ -375,7 +378,7 @@ def test_efe_loss_handles_collapsing_lapse(monkeypatch):
   coords = jnp.array([0.0, 0.0, 0.0, 0.0])
   kappa_rho_0 = 0.5
 
-  raw_residual_loss, energy_violation, _, _ = get_efe_loss(
+  raw_residual_loss, _, energy_violation, _, _ = get_efe_loss(
     metric_fn, coords, kappa_rho_0
   )
 
@@ -393,58 +396,108 @@ def test_augmented_lagrangian_penalty():
 
 def _physics_inputs():
   efe = jnp.array([1e-3, 4e-3, 2e-3])
+  efe_viol = jnp.array([0.5, 0.0, 3.0])
   energy = jnp.array([0.0, 0.3, 1.2])
-  return efe, energy
+  return efe, efe_viol, energy
+
+
+def _physics_loss(
+  efe,
+  spatial,
+  efe_viol,
+  energy,
+  lam_efe=2.0,
+  w_efe_c=3.0,
+  lam=4.0,
+  w=10.0,
+):
+  return physics_loss(
+    efe,
+    spatial,
+    2.0,
+    efe_viol,
+    jnp.asarray(lam_efe),
+    jnp.asarray(w_efe_c),
+    energy,
+    jnp.asarray(lam),
+    jnp.asarray(w),
+  )
 
 
 def test_physics_loss_weights_only_the_efe_residual():
-  efe, energy = _physics_inputs()
+  efe, efe_viol, energy = _physics_inputs()
   spatial = jnp.array([0.5, -1.0, 2.0])
-  lam, w = jnp.array(4.0), jnp.array(10.0)
 
-  loss = physics_loss(efe, energy, spatial, 2.0, lam, w)
+  loss = _physics_loss(efe, spatial, efe_viol, energy)
 
-  expected = jnp.mean(apply_spatial_weight(2.0 * efe, spatial)) + jnp.mean(
-    augmented_lagrangian_penalty(energy, lam, w)
+  expected = (
+    jnp.mean(apply_spatial_weight(2.0 * efe, spatial))
+    + jnp.mean(
+      augmented_lagrangian_penalty(efe_viol, jnp.array(2.0), jnp.array(3.0))
+    )
+    + jnp.mean(
+      augmented_lagrangian_penalty(energy, jnp.array(4.0), jnp.array(10.0))
+    )
   )
   assert jnp.allclose(loss, expected)
 
 
-def test_physics_loss_energy_term_ignores_the_spatial_weight():
-  # The energy-condition penalty sits outside the weighting: changing W
-  # changes the loss only through the EFE term, and the energy-condition
-  # gradient does not depend on W.
-  efe, energy = _physics_inputs()
-  lam, w = jnp.array(4.0), jnp.array(10.0)
+def test_physics_loss_penalties_ignore_the_spatial_weight():
+  # Both constraint penalties sit outside the weighting: changing W changes
+  # the loss only through the EFE term, and the constraint gradients do not
+  # depend on W.
+  efe, efe_viol, energy = _physics_inputs()
   low = jnp.zeros(3)
   high = jnp.full(3, 5.0)
 
-  def energy_part(spatial):
-    return physics_loss(efe, energy, spatial, 2.0, lam, w) - jnp.mean(
+  def penalty_part(spatial):
+    return _physics_loss(efe, spatial, efe_viol, energy) - jnp.mean(
       apply_spatial_weight(2.0 * efe, spatial)
     )
 
-  assert jnp.allclose(energy_part(low), energy_part(high))
+  assert jnp.allclose(penalty_part(low), penalty_part(high))
 
-  def grad_energy(spatial):
-    return jax.grad(lambda c: physics_loss(efe, c, spatial, 2.0, lam, w))(
-      energy
-    )
+  def grads(spatial):
+    return jax.grad(
+      lambda v, e: _physics_loss(efe, spatial, v, e), argnums=(0, 1)
+    )(efe_viol, energy)
 
-  assert jnp.allclose(grad_energy(low), grad_energy(high))
+  for g_low, g_high in zip(grads(low), grads(high), strict=True):
+    assert jnp.allclose(g_low, g_high)
 
 
 def test_physics_loss_energy_multiplier_acts_in_full():
   # Raising lambda raises the loss by exactly mean(delta_lambda * c), with no
   # spatial weight in the way.
-  efe, energy = _physics_inputs()
+  efe, efe_viol, energy = _physics_inputs()
   spatial = jnp.full(3, 4.0)
-  w = jnp.array(10.0)
 
-  base = physics_loss(efe, energy, spatial, 2.0, jnp.array(1.0), w)
-  raised = physics_loss(efe, energy, spatial, 2.0, jnp.array(1001.0), w)
+  base = _physics_loss(efe, spatial, efe_viol, energy, lam=1.0)
+  raised = _physics_loss(efe, spatial, efe_viol, energy, lam=1001.0)
 
   assert jnp.allclose(raised - base, 1000.0 * jnp.mean(energy))
+
+
+def test_physics_loss_efe_weight_acts_in_full():
+  # Raising the field-equation constraint's weight by dw raises the loss by
+  # exactly dw / 2 * mean(c^2), with no spatial weight in the way.
+  efe, efe_viol, energy = _physics_inputs()
+  spatial = jnp.full(3, 4.0)
+
+  base = _physics_loss(efe, spatial, efe_viol, energy, w_efe_c=3.0)
+  raised = _physics_loss(efe, spatial, efe_viol, energy, w_efe_c=503.0)
+
+  assert jnp.allclose(raised - base, 0.5 * 500.0 * jnp.mean(efe_viol**2))
+
+
+def test_efe_violation_is_a_hinge_on_the_relative_residual():
+  # f = sqrt(residual_sq) / kappa rho, less the 1% tolerance.
+  kappa_rho = jnp.array(0.2)
+
+  assert jnp.allclose(efe_violation(jnp.array(0.04), kappa_rho), 1.0 - 0.01)
+  within = (0.5 * EFE_ACCURACY * kappa_rho) ** 2
+  assert efe_violation(within, kappa_rho) == 0.0
+  assert efe_violation(jnp.array(0.0), jnp.array(0.0)) == 0.0
 
 
 def _energy_violation(metric_fn, coords):
@@ -508,9 +561,90 @@ def test_efe_loss_returns_the_energy_condition_violation():
     def get_spatial_weight(self, coords):
       return jnp.array([0.0])
 
-  _, violation, _, diagnostics = get_efe_loss(
+  _, _, violation, _, diagnostics = get_efe_loss(
     DeSitter(), jnp.array([0.3, 0.1, 0.2, -0.1]), 0.1
   )
 
   assert jnp.allclose(violation, 3.0 * h**2, atol=1e-10)
   assert jnp.allclose(diagnostics.energy_violation, violation)
+
+
+class _Flrw:
+  """Spatially flat FLRW dust with a = (t / t_1)^(2/3), so a(t_1) = 1."""
+
+  def __init__(self, t_1=1.0):
+    self.t_1 = t_1
+
+  def __call__(self, coords):
+    a = (coords[0] / self.t_1) ** (2.0 / 3.0)
+    return jnp.diag(jnp.array([-1.0, a**2, a**2, a**2]))
+
+  def get_spatial_weight(self, coords):
+    return jnp.array([0.0])
+
+  def kappa_rho_0(self):
+    # 3 H^2 a^3 is constant for Einstein-de Sitter: H = 2 / (3 t), so at
+    # a = 1, kappa rho_0 = 4 / (3 t_1^2).
+    return 4.0 / (3.0 * self.t_1**2)
+
+
+def _efe_at(metric, coords, kappa_rho_0):
+  residual_sq, violation, _, _, diagnostics = get_efe_loss(
+    metric, coords, kappa_rho_0
+  )
+  ratio = jnp.sqrt(residual_sq) / diagnostics.kappa_rho
+  return residual_sq, violation, ratio, diagnostics
+
+
+def test_einstein_de_sitter_satisfies_the_field_equations():
+  metric = _Flrw()
+  _, violation, ratio, _ = _efe_at(
+    metric, jnp.array([0.6, 0.1, -0.2, 0.3]), metric.kappa_rho_0()
+  )
+
+  assert jnp.allclose(ratio, 0.0, atol=1e-6)
+  assert violation == 0.0
+
+
+def test_doubled_density_scores_one_eighth():
+  # The residual is the dust's own density in one of 16 components, over
+  # twice that density: (rho / 4) / (2 rho) = 1/8.
+  metric = _Flrw()
+  _, violation, ratio, _ = _efe_at(
+    metric, jnp.array([0.6, 0.1, -0.2, 0.3]), 2.0 * metric.kappa_rho_0()
+  )
+
+  assert jnp.allclose(ratio, 1.0 / 8.0, atol=1e-8)
+  assert jnp.allclose(violation, 1.0 / 8.0 - EFE_ACCURACY, atol=1e-8)
+
+
+def test_minkowski_with_matter_scores_one_quarter():
+  class Minkowski:
+    def __call__(self, coords):
+      return jnp.diag(jnp.array([-1.0, 1.0, 1.0, 1.0]))
+
+    def get_spatial_weight(self, coords):
+      return jnp.array([0.0])
+
+  _, violation, ratio, _ = _efe_at(Minkowski(), jnp.array([0.5, 0, 0, 0]), 0.3)
+
+  assert jnp.allclose(ratio, 0.25, atol=1e-8)
+  assert jnp.allclose(violation, 0.25 - EFE_ACCURACY, atol=1e-8)
+
+
+def test_trained_residual_carries_no_volume_factor():
+  # At a = 1/2 the trained residual is the plain mean square of
+  # G^mu_nu - kappa T^mu_nu, the residual the selection score measures.
+  metric = _Flrw()
+  t_half = 0.5 ** (3.0 / 2.0)
+  coords = jnp.array([t_half, 0.1, -0.2, 0.3])
+  kappa_rho_0 = 2.0 * metric.kappa_rho_0()
+
+  residual_sq, _, _, diagnostics = _efe_at(metric, coords, kappa_rho_0)
+
+  # Density at a = 1/2 is 8 kappa_rho_0, and the residual is the excess
+  # dust density in one of 16 components.
+  excess = 0.5 * diagnostics.kappa_rho
+  assert jnp.allclose(diagnostics.kappa_rho, 8.0 * kappa_rho_0)
+  assert jnp.allclose(residual_sq, excess**2 / 16.0)
+  assert jnp.allclose(residual_sq, diagnostics.residual_sq)

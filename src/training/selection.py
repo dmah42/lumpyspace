@@ -11,21 +11,20 @@ from collections.abc import Callable
 
 import jax.numpy as jnp
 
-from src.training.loss import CMB_ACCURACY, EfeDiagnostics, cmb_fractions
+from src.training.loss import (
+  CMB_ACCURACY,
+  EFE_ACCURACY,
+  KAPPA_RHO_FLOOR,
+  EfeDiagnostics,
+  cmb_fractions,
+)
 
 # Redshift scatter from peculiar velocities (~300 km/s).
 SIGMA_Z = 1e-3
-# The field equations and the energy conditions must hold to 1% of the
-# local matter term: an order of magnitude below the ~10% density effects that
-# inhomogeneous alternatives to Lambda predict, so an effect of that size
-# cannot be confused with an unbalanced equation.
-SIGMA_EFE = 1e-2
+# The field equations hold to EFE_ACCURACY, 1% of the local matter term, the
+# tolerance of their constraint. The energy conditions hold to the same 1%.
+SIGMA_EFE = EFE_ACCURACY
 SIGMA_ENERGY = 1e-2
-
-# Small-denominator floor, matching get_efe_loss. Vacuum has kappa rho = 0,
-# and with this floor it scores zero on the field-equation and energy
-# condition terms.
-_DENOM_FLOOR = 1e-12
 
 METRIC_SCORE = "score"
 
@@ -77,7 +76,7 @@ def efe_point_ratios(
   local matter term: (residual / kappa rho)^2 and
   (energy_condition_violation / kappa rho)^2.
   """
-  kappa_rho = jnp.maximum(diagnostics.kappa_rho, _DENOM_FLOOR)
+  kappa_rho = jnp.maximum(diagnostics.kappa_rho, KAPPA_RHO_FLOOR)
   efe = diagnostics.residual_sq / kappa_rho**2
   energy = (diagnostics.energy_violation / kappa_rho) ** 2
   return efe, energy
