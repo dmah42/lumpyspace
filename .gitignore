@@ -28,6 +28,7 @@ ENV/
 # JAX / ML / Testing
 .pytest_cache/
 .ruff_cache/
+.benchmarks/
 .ipynb_checkpoints
 wandb/
 *.eqx

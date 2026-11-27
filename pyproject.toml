@@ -21,6 +21,7 @@ dev = [
   "nbconvert",
   "pre-commit",
   "pytest",
+  "pytest-benchmark",
   "ruff",
 ]
 

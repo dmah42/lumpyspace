@@ -255,20 +255,18 @@ def area_distance(
   return jnp.sqrt(jnp.sqrt(jnp.maximum(det, 0.0) + 1e-30))
 
 
-def _trace_bundle(
+def _solve_bundle(
   metric_fn: Callable[[jnp.ndarray], jnp.ndarray],
   z_target: float,
   direction: jnp.ndarray,
   should_log: bool,
-) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+) -> tuple[jnp.ndarray, jnp.ndarray, diffrax.Solution]:
   """
-  Traces the ray from the observer at t=1.0 (today) towards a sky direction,
-  with the deviation vectors to its neighbours along two orthogonal sky
-  angles.
+  Integrates the ray from the observer at t=1.0 (today) towards a sky
+  direction, with the deviation vectors to its neighbours along two
+  orthogonal sky angles.
 
-  Returns (states, is_finite_state, z, d_A) at the saved affine parameters.
-  Non-finite states are replaced by the initial state, so z and d_A are
-  finite everywhere and meaningful only where is_finite_state holds.
+  Returns (initial_ray, initial_state, solution).
   """
   obs_coords = OBSERVER_COORDS
   g_obs = metric_fn(obs_coords)
@@ -291,6 +289,39 @@ def _trace_bundle(
   z_limit = jnp.maximum(2.5, z_target + 0.2)
   sol = _integrate_geodesic(
     metric_fn, initial_state, L_MAX, z_limit, should_log=should_log
+  )
+  return initial_ray, initial_state, sol
+
+
+def ray_ode_steps(
+  metric_fn: Callable[[jnp.ndarray], jnp.ndarray],
+  z_target: float,
+  direction: jnp.ndarray,
+) -> jnp.ndarray:
+  """
+  The number of steps the ODE solver takes along the ray that
+  get_luminosity_distance traces towards a sky direction, the main cost of
+  its ray trace.
+  """
+  *_, sol = _solve_bundle(metric_fn, z_target, direction, False)
+  return sol.stats["num_steps"]
+
+
+def _trace_bundle(
+  metric_fn: Callable[[jnp.ndarray], jnp.ndarray],
+  z_target: float,
+  direction: jnp.ndarray,
+  should_log: bool,
+) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+  """
+  Traces the ray towards a sky direction (see _solve_bundle).
+
+  Returns (states, is_finite_state, z, d_A) at the saved affine parameters.
+  Non-finite states are replaced by the initial state, so z and d_A are
+  finite everywhere and meaningful only where is_finite_state holds.
+  """
+  initial_ray, initial_state, sol = _solve_bundle(
+    metric_fn, z_target, direction, should_log
   )
 
   # Prevent JAX backward pass from evaluating 0.0 * Inf = NaN by masking inputs

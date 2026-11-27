@@ -13,6 +13,7 @@ from src.physics.geodesics import (
   geodesic_system,
   get_bao_distances,
   make_null_direction,
+  ray_ode_steps,
 )
 
 # Enable float64 for high-precision physics checks
@@ -267,6 +268,14 @@ def test_luminosity_distance_ignores_a_linear_change_of_spatial_coordinates(
     return g.at[1:4, 1:4].set(a_matrix.T @ g[1:4, 1:4] @ a_matrix)
 
   _assert_flrw_luminosity_distance(transformed, jnp.array(direction))
+
+
+def test_ray_ode_steps_counts_the_steps_of_the_traced_ray():
+  steps = ray_ode_steps(_flat_flrw, 2.3, jnp.array([0.4, -0.7, 0.6]))
+
+  # The solver stops at max_steps = 4096, so a count below it is a ray that
+  # ended on its own termination condition.
+  assert 0 < int(steps) < 4096
 
 
 @pytest.mark.parametrize("direction", [[1.0, 0.0, 0.0], [-0.6, 0.0, 0.8]])

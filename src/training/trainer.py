@@ -5,6 +5,7 @@ Training library for the PINN, including early stopping and telemetry.
 import csv
 import math
 import os
+from collections.abc import Callable
 from contextlib import contextmanager
 
 import equinox as eqx
@@ -134,6 +135,18 @@ PENALTY_LOG_FIELDNAMES = [
   "lambda_val",
 ]
 
+TrainingData = tuple[
+  # Supernovae: (z, mu, mu_err, direction)
+  tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray],
+  # BAO: (z, dm_obs, dh_obs, cov_inv)
+  tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray],
+]
+
+# (model, opt_state, loss, metrics) after one step.
+StepResult = tuple[
+  MetricNN, optax.OptState, jnp.ndarray, dict[str, jnp.ndarray]
+]
+
 
 @contextmanager
 def _get_log_writer(
@@ -187,43 +200,47 @@ def _training_state(
   )
 
 
-def train_model(
-  model: MetricNN,
-  data: tuple[
-    # Supernovae: (z, mu, mu_err, direction)
-    tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray],
-    # BAO: (z, dm_obs, dh_obs, cov_inv)
-    tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray],
-  ],
-  key: jax.Array,
-  max_steps: int = 10000,
-  learning_rate: float = 1e-4,
-  target_loss: float = 1e-6,
-  kick_period_0: int = 500,
-  kick_period_mult: float = 1.5,
-  peak_learning_rate: float = 1e-3,
-  log_path: str | None = "logs/training_metrics.csv",
-  penalty_log_path: str | None = "logs/penalty_events.csv",
-  checkpoint_path: str | None = None,
-  w_efe: float = 2.0,
-  w_sn: float = 10.0,
-  w_bao: float = 0.5,
-  # Sized so that leaving a source unreachable is never cheaper than fitting
-  # it badly: w_sn_cover * (typical shortfall ~ 0.25) >= w_sn * (chi^2 of a
-  # bad fit ~ 50). Safe to set high because l_sn_cover is a hinge - it is
-  # exactly zero once coverage is achieved, so it costs nothing at
-  # convergence, unlike a weight on a term with a nonzero floor.
-  w_sn_cover: float = 2000.0,
-  adaptive_check_interval: int = 1000,
-  best_warmup_steps: int = 1000,
-  resume: bool = False,
-  max_impulse_steps: int = 100,
-) -> MetricNN:
-  """
-  Executes the training loop for the PINN.
-  Minimizes combined EFE and Data residuals with early stopping and telemetry.
-  """
+def starting_constraints() -> dict[str, ConstraintManager]:
+  """Each constraint's manager at its starting weight."""
+  return {
+    k: ConstraintManager.starting_at(START_WEIGHTS[k])
+    for k in CONSTRAINT_METRICS
+  }
 
+
+def penalty_arrays(
+  constraints: dict[str, ConstraintManager],
+) -> tuple[dict[str, jnp.ndarray], dict[str, jnp.ndarray]]:
+  """Each constraint's multiplier and penalty weight, as the step takes them."""
+  lambdas = {}
+  w_penalties = {}
+  for k, m in constraints.items():
+    lam, w = m.get_arrays()
+    lambdas[k] = jnp.array(lam)
+    w_penalties[k] = jnp.array(w)
+  return lambdas, w_penalties
+
+
+def step_data(data: TrainingData) -> tuple[jnp.ndarray, ...]:
+  """
+  The data arguments of the training step, in its order: the distinct
+  supernova rays (see data.unique_rays), the supernova distance moduli and
+  their errors, and the BAO data.
+  """
+  sn_data, bao_data = data
+  sn_z, sn_mu, sn_err, sn_dir = sn_data
+  ray_z, ray_dir, ray_index = unique_rays(sn_z, sn_dir)
+  return (ray_z, ray_dir, ray_index, sn_mu, sn_err, *bao_data)
+
+
+def make_optimizer(
+  learning_rate: float,
+  peak_learning_rate: float,
+  kick_period_0: int,
+  kick_period_mult: float,
+  max_impulse_steps: int,
+) -> optax.GradientTransformation:
+  """Adam on the geometric SGDR schedule."""
   lr_schedule = create_geometric_sgdr_schedule(
     learning_rate=learning_rate,
     peak_learning_rate=peak_learning_rate,
@@ -249,14 +266,21 @@ def train_model(
     "density": optax.adam(lambda s: lr_schedule(s) * 100.0),
   }
 
-  optimizer = optax.multi_transform(optimizers, label_fn)
-  opt_state = optimizer.init(eqx.filter(model, eqx.is_array))
+  return optax.multi_transform(optimizers, label_fn)
 
-  sn_data, bao_data = data
-  sn_z, sn_mu, sn_err, sn_dir = sn_data
-  # Each distinct (redshift, direction) pair is traced once.
-  ray_z, ray_dir, ray_index = unique_rays(sn_z, sn_dir)
-  bao_z, bao_dm, bao_dh, bao_cov = bao_data
+
+def make_step(
+  optimizer: optax.GradientTransformation,
+  w_efe: float,
+  w_sn: float,
+  w_bao: float,
+  w_sn_cover: float,
+) -> Callable[..., StepResult]:
+  """
+  The jitted training step: one optimizer update of the model on the full
+  loss, with fresh collocation points drawn from the key. It takes
+  (model, opt_state, key, *step_data(data), lambdas, w_penalties).
+  """
 
   @eqx.filter_jit
   def step(
@@ -274,7 +298,7 @@ def train_model(
     bao_cov: jnp.ndarray,
     lambdas: dict[str, jnp.ndarray],
     w_penalties: dict[str, jnp.ndarray],
-  ) -> tuple[MetricNN, optax.OptState, jnp.ndarray, dict[str, jnp.ndarray]]:
+  ) -> StepResult:
     # Domain bounds follow a = 1/(1+z), t = 5a - 4, so t=1 is z=0 (today)
     # and t=-4 is z~999 (recombination). That is why the CMB constraints sit
     # at the far end. This mapping fixes where each constraint is applied;
@@ -422,15 +446,57 @@ def train_model(
     model = clip_matter_density(model)
     return model, opt_state, loss, metrics
 
+  return step
+
+
+def train_model(
+  model: MetricNN,
+  data: TrainingData,
+  key: jax.Array,
+  max_steps: int = 10000,
+  learning_rate: float = 1e-4,
+  target_loss: float = 1e-6,
+  kick_period_0: int = 500,
+  kick_period_mult: float = 1.5,
+  peak_learning_rate: float = 1e-3,
+  log_path: str | None = "logs/training_metrics.csv",
+  penalty_log_path: str | None = "logs/penalty_events.csv",
+  checkpoint_path: str | None = None,
+  w_efe: float = 2.0,
+  w_sn: float = 10.0,
+  w_bao: float = 0.5,
+  # Sized so that leaving a source unreachable is never cheaper than fitting
+  # it badly: w_sn_cover * (typical shortfall ~ 0.25) >= w_sn * (chi^2 of a
+  # bad fit ~ 50). Safe to set high because l_sn_cover is a hinge - it is
+  # exactly zero once coverage is achieved, so it costs nothing at
+  # convergence, unlike a weight on a term with a nonzero floor.
+  w_sn_cover: float = 2000.0,
+  adaptive_check_interval: int = 1000,
+  best_warmup_steps: int = 1000,
+  resume: bool = False,
+  max_impulse_steps: int = 100,
+) -> MetricNN:
+  """
+  Executes the training loop for the PINN.
+  Minimizes combined EFE and Data residuals with early stopping and telemetry.
+  """
+  optimizer = make_optimizer(
+    learning_rate,
+    peak_learning_rate,
+    kick_period_0,
+    kick_period_mult,
+    max_impulse_steps,
+  )
+  opt_state = optimizer.init(eqx.filter(model, eqx.is_array))
+  inputs = step_data(data)
+  step = make_step(optimizer, w_efe, w_sn, w_bao, w_sn_cover)
+
   # Training State for early stopping
   best_step: int | None = None
   best_score = float("inf")
   start_step = 0
 
-  constraints = {
-    k: ConstraintManager.starting_at(START_WEIGHTS[k])
-    for k in CONSTRAINT_METRICS
-  }
+  constraints = starting_constraints()
 
   if resume and checkpoint_path:
     latest_path = checkpoint_path.replace(".eqx", "_latest.eqx")
@@ -473,28 +539,9 @@ def train_model(
 
       key, subkey = jax.random.split(key)
 
-      lambdas = {}
-      w_penalties = {}
-      for k, m in constraints.items():
-        lam, w = m.get_arrays()
-        lambdas[k] = jnp.array(lam)
-        w_penalties[k] = jnp.array(w)
-
+      lambdas, w_penalties = penalty_arrays(constraints)
       model, opt_state, _, metrics = step(
-        model,
-        opt_state,
-        subkey,
-        ray_z,
-        ray_dir,
-        ray_index,
-        sn_mu,
-        sn_err,
-        bao_z,
-        bao_dm,
-        bao_dh,
-        bao_cov,
-        lambdas,
-        w_penalties,
+        model, opt_state, subkey, *inputs, lambdas, w_penalties
       )
       # One device-to-host transfer for every metric of the step.
       metrics = jax.device_get(metrics)
