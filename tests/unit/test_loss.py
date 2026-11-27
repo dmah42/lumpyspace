@@ -6,6 +6,7 @@ import jax
 import jax.numpy as jnp
 
 from src.core.tensors import get_ricci_tensor
+from src.training.data import unique_rays
 from src.training.loss import (
   EFE_ACCURACY,
   apply_spatial_weight,
@@ -112,20 +113,22 @@ def test_efe_loss_minkowski():
   assert jnp.allclose(diagnostics.energy_violation, 0.0, atol=1e-6)
 
 
+def _expanding_flrw(coords):
+  t = coords[0]
+  a = jnp.exp(0.5 * (t - 1.0))
+  spatial = a**2 * jnp.eye(3)
+  g = jnp.zeros((4, 4))
+  g = g.at[0, 0].set(-1.0)
+  g = g.at[1:4, 1:4].set(spatial)
+  return g
+
+
 def test_data_loss_computation():
   """
   Verifies that the Supernova data loss computes correctly without
   shape errors.
   """
-
-  def flrw_metric(coords):
-    t = coords[0]
-    a = jnp.exp(0.5 * (t - 1.0))
-    spatial = a**2 * jnp.eye(3)
-    g = jnp.zeros((4, 4))
-    g = g.at[0, 0].set(-1.0)
-    g = g.at[1:4, 1:4].set(spatial)
-    return g
+  flrw_metric = _expanding_flrw
 
   z_vals = jnp.array([0.1, 0.5])
   target_mu = jnp.array([35.0, 40.0])
@@ -135,7 +138,7 @@ def test_data_loss_computation():
   directions = jnp.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
 
   loss, cover, cover_sq = get_data_loss(
-    flrw_metric, z_vals, target_mu, mu_err, directions
+    flrw_metric, z_vals, directions, jnp.arange(2), target_mu, mu_err
   )
 
   assert not jnp.isnan(loss), "Data loss returned NaN."
@@ -151,49 +154,25 @@ def test_data_loss_computation():
   assert loss > 0.0, "Data loss should be strictly positive."
 
 
-def test_augmented_lagrangian_loss():
-  """
-  Verifies that the Augmented Lagrangian formulation correctly computes
-  the total loss given simulated metrics, Lagrange multiplier, and
-  penalty parameter.
-  """
+def test_data_loss_counts_each_supernova_on_a_shared_ray():
+  # Three supernovae, the first and last on the same ray: tracing the two
+  # distinct rays and indexing them gives the loss of tracing all three.
+  z = jnp.array([0.1, 0.5, 0.1])
+  directions = jnp.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]])
+  target_mu = jnp.array([35.0, 40.0, 35.5])
+  mu_err = jnp.array([0.1, 0.2, 0.3])
 
-  # Simulated component losses
-  l_phys = jnp.array(0.1)
-  l_energy = jnp.array(0.05)
-  l_sn = jnp.array(0.5)
-  l_bao = jnp.array(0.2)
-
-  # Weights
-  w_efe = 1.0
-  w_sn = 10.0
-  w_bao = 0.5
-
-  # AL parameters
-  lambda_energy = jnp.array(0.2)
-  w_energy = jnp.array(5.0)
-
-  # Hand-computed expected total loss
-  expected_loss = (
-    w_efe * l_phys
-    + w_sn * l_sn
-    + w_bao * l_bao
-    + lambda_energy * l_energy
-    + 0.5 * w_energy * (l_energy**2)
+  ray_z, ray_dir, ray_index = unique_rays(z, directions)
+  shared = get_data_loss(
+    _expanding_flrw, ray_z, ray_dir, ray_index, target_mu, mu_err
+  )
+  traced = get_data_loss(
+    _expanding_flrw, z, directions, jnp.arange(3), target_mu, mu_err
   )
 
-  # Let's perform the same computation
-  total_loss = (
-    w_efe * l_phys
-    + w_sn * l_sn
-    + w_bao * l_bao
-    + lambda_energy * l_energy
-    + 0.5 * w_energy * (l_energy**2)
-  )
-
-  assert jnp.allclose(total_loss, expected_loss, atol=1e-8)
-  assert total_loss > 0.0
-  assert not jnp.isnan(total_loss)
+  assert len(ray_z) == 2
+  for a, b in zip(shared, traced, strict=True):
+    assert jnp.allclose(a, b)
 
 
 def test_efe_loss_negative_curvature(monkeypatch):

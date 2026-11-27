@@ -3,6 +3,7 @@ Training library for the PINN, including early stopping and telemetry.
 """
 
 import csv
+import math
 import os
 from contextlib import contextmanager
 
@@ -20,6 +21,7 @@ from src.training.checkpoint import (
   save_meta,
 )
 from src.training.constraints import ConstraintManager
+from src.training.data import unique_rays
 from src.training.loss import (
   CONSTRAINT_METRICS,
   METRIC_BAO,
@@ -36,8 +38,9 @@ from src.training.loss import (
   METRIC_SN_COVER,
   METRIC_SPATIAL,
   augmented_lagrangian_penalty,
+  cmb_fractions,
+  cmb_violations,
   get_bao_loss,
-  get_cmb_loss,
   get_data_loss,
   get_efe_loss,
   physics_loss,
@@ -69,7 +72,6 @@ from src.training.selection import (
   RAW_ENERGY_REL_SQ,
   RAW_GRADIENT_SQ,
   RAW_SHEAR_FRACTION,
-  cmb_point_ratios,
   efe_point_ratios,
   selection_score,
   selection_terms,
@@ -91,6 +93,18 @@ START_WEIGHTS = {
   METRIC_SHEAR: START_W,
   METRIC_SPATIAL: START_W,
 }
+
+# The field of each constraint's state in ConstraintStates.
+CHECKPOINT_FIELDS = {
+  METRIC_EFE: "efe",
+  METRIC_ENERGY: "energy",
+  METRIC_EXPAND: "expand",
+  METRIC_SHEAR: "shear",
+  METRIC_SPATIAL: "spatial",
+}
+
+# The CMB constraints, in the order cmb_violations returns them.
+CMB_CONSTRAINTS = (METRIC_EXPAND, METRIC_SHEAR, METRIC_SPATIAL)
 
 CSV_FIELDNAMES = [
   "step",
@@ -165,19 +179,15 @@ def _training_state(
     score=score,
     score_terms=score_terms,
     constraints=ConstraintStates(
-      efe=constraints[METRIC_EFE].to_state(),
-      energy=constraints[METRIC_ENERGY].to_state(),
-      expand=constraints[METRIC_EXPAND].to_state(),
-      shear=constraints[METRIC_SHEAR].to_state(),
-      spatial=constraints[METRIC_SPATIAL].to_state(),
+      **{
+        field: constraints[k].to_state()
+        for k, field in CHECKPOINT_FIELDS.items()
+      }
     ),
   )
 
 
 def train_model(
-  # MetricNN, not eqx.Module: this function reaches for kappa_rho_0_raw,
-  # get_cosmology_today() and get_spatial_weight(), so the wider annotation
-  # was claiming a generality the body does not have.
   model: MetricNN,
   data: tuple[
     # Supernovae: (z, mu, mu_err, direction)
@@ -195,7 +205,7 @@ def train_model(
   log_path: str | None = "logs/training_metrics.csv",
   penalty_log_path: str | None = "logs/penalty_events.csv",
   checkpoint_path: str | None = None,
-  w_efe: float = 1.0,
+  w_efe: float = 2.0,
   w_sn: float = 10.0,
   w_bao: float = 0.5,
   # Sized so that leaving a source unreachable is never cheaper than fitting
@@ -244,6 +254,8 @@ def train_model(
 
   sn_data, bao_data = data
   sn_z, sn_mu, sn_err, sn_dir = sn_data
+  # Each distinct (redshift, direction) pair is traced once.
+  ray_z, ray_dir, ray_index = unique_rays(sn_z, sn_dir)
   bao_z, bao_dm, bao_dh, bao_cov = bao_data
 
   @eqx.filter_jit
@@ -251,10 +263,11 @@ def train_model(
     model: MetricNN,
     opt_state: optax.OptState,
     key: jax.Array,
-    sn_z: jnp.ndarray,
+    ray_z: jnp.ndarray,
+    ray_dir: jnp.ndarray,
+    ray_index: jnp.ndarray,
     sn_mu: jnp.ndarray,
     sn_err: jnp.ndarray,
-    sn_dir: jnp.ndarray,
     bao_z: jnp.ndarray,
     bao_dm: jnp.ndarray,
     bao_dh: jnp.ndarray,
@@ -294,6 +307,10 @@ def train_model(
       # redundant AD evaluations.
       kappa_rho_0_today, omega_m_today = model.get_cosmology_today()
 
+      # The metric with its observer scale evaluated once, for the terms
+      # that call it repeatedly, such as the ray tracer's ODE solves.
+      metric = model.fixed_scale()
+
       # 1. Physics Loss (EFE residuals, field-equation and energy-condition
       # penalties)
       v_efe_loss = jax.vmap(
@@ -321,24 +338,22 @@ def train_model(
         w_penalties[METRIC_ENERGY],
       )
 
-      # 1.5 CMB Boundary Penalties (Deep Past)
-      v_cmb_loss = jax.vmap(lambda c: get_cmb_loss(model, c))
-      l_expand_raw, l_shear_raw, l_spatial_raw = v_cmb_loss(coords_cmb)
-
-      l_expand = jnp.mean(l_expand_raw)
-      l_shear = jnp.mean(l_shear_raw)
-      l_spatial_cmb = jnp.mean(l_spatial_raw)
-
-      cmb_penalty = (
-        augmented_lagrangian_penalty(
-          l_expand, lambdas["l_expand"], w_penalties["l_expand"]
+      # 1.5 CMB Boundary Penalties (Deep Past). The fractions feed both the
+      # constraints and the selection score.
+      shear_fraction, contraction_fraction, gradient = jax.vmap(
+        lambda c: cmb_fractions(metric, c)
+      )(coords_cmb)
+      cmb_means = {
+        k: jnp.mean(v)
+        for k, v in zip(
+          CMB_CONSTRAINTS,
+          cmb_violations(shear_fraction, contraction_fraction, gradient),
+          strict=True,
         )
-        + augmented_lagrangian_penalty(
-          l_shear, lambdas["l_shear"], w_penalties["l_shear"]
-        )
-        + augmented_lagrangian_penalty(
-          l_spatial_cmb, lambdas["l_spatial"], w_penalties["l_spatial"]
-        )
+      }
+      cmb_penalty = sum(
+        augmented_lagrangian_penalty(cmb_means[k], lambdas[k], w_penalties[k])
+        for k in CMB_CONSTRAINTS
       )
 
       # Means for logging and lambda update
@@ -349,22 +364,18 @@ def train_model(
 
       # 2. Data Loss (Supernova chi-squared)
       l_sn, l_sn_cover, cover_sq = get_data_loss(
-        model, sn_z, sn_mu, sn_err, sn_dir
+        metric, ray_z, ray_dir, ray_index, sn_mu, sn_err
       )
 
       # Raw quantities for the selection score. They are returned alongside
       # the loss and never added to it, so no gradient flows through them.
-      shear_fraction, contraction_fraction, gradient_sq = jax.vmap(
-        lambda c: cmb_point_ratios(model, c)
-      )(coords_cmb)
       efe_rel_sq, energy_rel_sq = efe_point_ratios(efe_diagnostics)
 
-      # 3. BAO Loss (3D Chi-squared)
-      l_bao = jax.lax.cond(
-        w_bao > 0.0,
-        lambda _: get_bao_loss(model, bao_z, bao_dm, bao_dh, bao_cov),
-        lambda _: jnp.array(0.0),
-        operand=None,
+      # 3. BAO Loss (3D Chi-squared), traced only when it is weighted.
+      l_bao = (
+        get_bao_loss(metric, bao_z, bao_dm, bao_dh, bao_cov)
+        if w_bao > 0.0
+        else jnp.array(0.0)
       )
 
       # Total Loss combines the physics loss (spatially weighted EFE + AL
@@ -382,9 +393,7 @@ def train_model(
         METRIC_PHYS: l_phys,
         METRIC_EFE: l_efe,
         METRIC_ENERGY: l_energy,
-        METRIC_EXPAND: l_expand,
-        METRIC_SHEAR: l_shear,
-        METRIC_SPATIAL: l_spatial_cmb,
+        **cmb_means,
         METRIC_SN: l_sn,
         METRIC_BAO: l_bao,
         METRIC_SN_COVER: l_sn_cover,
@@ -394,7 +403,7 @@ def train_model(
         RAW_COVER_SQ: cover_sq,
         RAW_SHEAR_FRACTION: jnp.mean(shear_fraction),
         RAW_CONTRACTION_FRACTION: jnp.mean(contraction_fraction),
-        RAW_GRADIENT_SQ: jnp.mean(gradient_sq),
+        RAW_GRADIENT_SQ: jnp.mean(gradient**2),
         RAW_EFE_REL_SQ: jnp.mean(efe_rel_sq),
         RAW_ENERGY_REL_SQ: jnp.mean(energy_rel_sq),
       }
@@ -434,15 +443,9 @@ def train_model(
     best_step, best_score = load_best(checkpoint_path + ".meta")
 
     saved = state.constraints
-    for k, saved_state in (
-      (METRIC_EFE, saved.efe),
-      (METRIC_ENERGY, saved.energy),
-      (METRIC_EXPAND, saved.expand),
-      (METRIC_SHEAR, saved.shear),
-      (METRIC_SPATIAL, saved.spatial),
-    ):
+    for k, field in CHECKPOINT_FIELDS.items():
       constraints[k] = ConstraintManager.from_state(
-        saved_state, w_min=START_WEIGHTS[k]
+        getattr(saved, field), w_min=START_WEIGHTS[k]
       )
 
     if os.path.exists(opt_path):
@@ -481,10 +484,11 @@ def train_model(
         model,
         opt_state,
         subkey,
-        sn_z,
+        ray_z,
+        ray_dir,
+        ray_index,
         sn_mu,
         sn_err,
-        sn_dir,
         bao_z,
         bao_dm,
         bao_dh,
@@ -492,6 +496,8 @@ def train_model(
         lambdas,
         w_penalties,
       )
+      # One device-to-host transfer for every metric of the step.
+      metrics = jax.device_get(metrics)
 
       current_loss = float(metrics[METRIC_LOSS])
       current_sn = float(metrics[METRIC_SN])
@@ -531,24 +537,14 @@ def train_model(
       # Logging & Telemetry
       if writer_context and i % 10 == 0:
         log_writer, log_file = writer_context
-        log_writer.writerow(
-          {
-            "step": current_step,
-            METRIC_LOSS: f"{current_loss:.6e}",
-            METRIC_PHYS: f"{float(metrics[METRIC_PHYS]):.6e}",
-            METRIC_EFE: f"{float(metrics[METRIC_EFE]):.6e}",
-            METRIC_ENERGY: f"{float(metrics[METRIC_ENERGY]):.6e}",
-            METRIC_EXPAND: f"{float(metrics[METRIC_EXPAND]):.6e}",
-            METRIC_SHEAR: f"{float(metrics[METRIC_SHEAR]):.6e}",
-            METRIC_SPATIAL: f"{float(metrics[METRIC_SPATIAL]):.6e}",
-            METRIC_SN: f"{float(metrics[METRIC_SN]):.6e}",
-            METRIC_BAO: f"{float(metrics[METRIC_BAO]):.6e}",
-            METRIC_SN_COVER: f"{float(metrics[METRIC_SN_COVER]):.6e}",
-            METRIC_OMEGA_M: f"{float(metrics[METRIC_OMEGA_M]):.6e}",
-            METRIC_KAPPA_RHO_0: f"{float(metrics[METRIC_KAPPA_RHO_0]):.6e}",
-            METRIC_SCORE: f"{current_score:.6e}",
-          }
-        )
+        row: dict[str, int | str] = {
+          "step": current_step,
+          METRIC_SCORE: f"{current_score:.6e}",
+        }
+        for k in CSV_FIELDNAMES:
+          if k not in row:
+            row[k] = f"{float(metrics[k]):.6e}"
+        log_writer.writerow(row)
         log_file.flush()
 
         # Continually save the latest state so resumption never loses progress
@@ -574,7 +570,7 @@ def train_model(
         )
 
       # Early Stopping & Safety Checks
-      if jnp.isnan(current_loss):
+      if math.isnan(current_loss):
         print(f"CRITICAL: NaN loss detected at step {current_step}.")
         break
 

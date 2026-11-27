@@ -12,14 +12,19 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from src.core.kinematics import comoving_four_velocity, comoving_spatial_metric
+from src.core.kinematics import (
+  comoving_four_velocity,
+  comoving_kinematics,
+  comoving_spatial_metric,
+)
+from src.core.metric import OBSERVER_COORDS
+from src.core.tensors import christoffel_symbols
 
 # Mirrors diffrax's RealScalarLike, which is not exported from its public
 # API (it lives in the private diffrax._custom_types). Spelled out here
 # rather than imported from a private path that may move between versions.
 RealScalarLike = int | float | jnp.ndarray | np.ndarray
 
-# PHYSICAL SCALE:
 # PHYSICAL SCALE:
 # To maintain numerical stability in the PINN, we use dimensionless
 # coordinates where 1.0 unit = 1000 Mpc. This ensures the solver
@@ -47,15 +52,7 @@ def geodesic_system(
   # Regularize metric to ensure invertibility during early training
   g = metric_fn(coords)
   g_reg = g + jnp.eye(4) * 1e-12
-  g_inv = jnp.linalg.inv(g_reg)
-  dg = jac_fn(coords)
-
-  # Gamma^a_{bc} = 0.5 * g^{ad} (d_b g_{cd} + d_c g_{bd} - d_d g_{bc})
-  gamma = 0.5 * (
-    jnp.einsum("ad,cdb->abc", g_inv, dg)
-    + jnp.einsum("ad,bdc->abc", g_inv, dg)
-    - jnp.einsum("ad,bcd->abc", g_inv, dg)
-  )
+  gamma = christoffel_symbols(jnp.linalg.inv(g_reg), jac_fn(coords))
 
   dcoords_dl = k
   dk_dl = -jnp.einsum("abc,b,c->a", gamma, k, k)
@@ -273,7 +270,7 @@ def _trace_bundle(
   Non-finite states are replaced by the initial state, so z and d_A are
   finite everywhere and meaningful only where is_finite_state holds.
   """
-  obs_coords = jnp.array([1.0, 0.0, 0.0, 0.0])
+  obs_coords = OBSERVER_COORDS
   g_obs = metric_fn(obs_coords)
   n = direction / jnp.sqrt(jnp.sum(jnp.square(direction)))
   e1, e2 = _sky_axes(n)
@@ -421,22 +418,12 @@ def get_bao_distances(
     t_target = jnp.interp(z_target, safe_z_vals, t_vals)
 
     coords_target = jnp.array([t_target, 0.0, 0.0, 0.0])
-    g_target = metric_fn(coords_target)
-    g_spatial = g_target[1:4, 1:4]
-    g_spatial_inv = jnp.linalg.inv(g_spatial)
-
-    dg_dt = jax.jacfwd(metric_fn)(coords_target)[:, :, 0]
-    dg_spatial_dt = dg_dt[1:4, 1:4]
-
-    # H_tensor with respect to coordinate time
-    h_tensor = 0.5 * jnp.matmul(g_spatial_inv, dg_spatial_dt)
-
-    # Convert to proper time (physical expansion rate)
-    u0 = jnp.sqrt(jnp.abs(g_target[0, 0]) + 1e-9)
-    h_tensor_phys = h_tensor / u0
-
-    # Directional Hubble parameter
-    h_dir = h_tensor_phys[axis_idx, axis_idx]
+    # Directional expansion rate of the comoving matter, per unit proper
+    # time.
+    kinematics = comoving_kinematics(
+      metric_fn(coords_target), jax.jacfwd(metric_fn)(coords_target)
+    )
+    h_dir = kinematics.h_dir[axis_idx]
 
     h_recip = 1.0 / (jnp.abs(h_dir) + 1e-9)
     dh_unit = jnp.minimum(h_recip, -L_MAX) + 0.01 * jnp.maximum(

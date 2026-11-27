@@ -7,8 +7,6 @@ chi^2/N is for the supernovae. The score is their sum. It decides which step
 is kept; the training loss does not see it.
 """
 
-from collections.abc import Callable
-
 import jax.numpy as jnp
 
 from src.training.loss import (
@@ -16,7 +14,6 @@ from src.training.loss import (
   EFE_ACCURACY,
   KAPPA_RHO_FLOOR,
   EfeDiagnostics,
-  cmb_fractions,
 )
 
 # Redshift scatter from peculiar velocities (~300 km/s).
@@ -53,19 +50,6 @@ SCORE_TERMS = (
   TERM_EFE,
   TERM_ENERGY,
 )
-
-
-def cmb_point_ratios(
-  metric_fn: Callable[[jnp.ndarray], jnp.ndarray], coords: jnp.ndarray
-) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-  """
-  CMB-boundary quantities at one point: the shear and contraction fractions
-  the CMB loss constrains (see cmb_fractions), which approximate (sigma/H)^2
-  and the squared contraction-to-expansion ratio while those are small, and
-  the squared perturbation amplitude.
-  """
-  shear, contraction, gradient = cmb_fractions(metric_fn, coords)
-  return shear, contraction, gradient**2
 
 
 def efe_point_ratios(

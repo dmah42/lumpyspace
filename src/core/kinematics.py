@@ -9,8 +9,8 @@ from typing import NamedTuple
 
 import jax.numpy as jnp
 
-# Floor on -g_00, matching get_efe_loss, so a lapse that collapses during
-# early training stays finite.
+# Floor on -g_00, so a lapse that collapses during early training stays
+# finite.
 _NEG_G00_FLOOR = 1e-12
 
 
@@ -62,7 +62,7 @@ def comoving_kinematics(g: jnp.ndarray, dg: jnp.ndarray) -> Kinematics:
   """
   neg_g00 = jnp.maximum(-g[0, 0], _NEG_G00_FLOOR)
   shift = g[0, 1:4]
-  h = g[1:4, 1:4] + jnp.outer(shift, shift) / neg_g00
+  h = comoving_spatial_metric(g)
 
   dg_dt = dg[:, :, 0]
   dshift_dt = dg_dt[0, 1:4]

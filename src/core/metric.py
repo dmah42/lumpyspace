@@ -3,7 +3,6 @@ Core metric tensor wrapper for the PINN.
 """
 
 import math
-from collections.abc import Callable
 
 import equinox as eqx
 import jax
@@ -154,10 +153,19 @@ class MetricNN(eqx.Module):
     Computes the metric components at given coordinates, with the spatial
     scale normalised to det h = 1 at the observer today. The normalisation
     depends on the network alone, so it is computed once under vmap and
-    jacfwd over coordinates.
+    jacfwd over coordinates. Inside a loop, such as an ODE solve, use
+    fixed_scale(), which evaluates it once outside.
     """
-    return normalise_observer_scale(
-      self._network_metric(coords), self._network_metric(OBSERVER_COORDS)
+    return self.fixed_scale()(coords)
+
+  def fixed_scale(self) -> "ObserverScaledMetric":
+    """
+    The same metric with the observer's network metric evaluated once, so
+    repeated calls cost one network evaluation each. Gradients flow through
+    both.
+    """
+    return ObserverScaledMetric(
+      network=self, g_obs=self._network_metric(OBSERVER_COORDS)
     )
 
   def _network_metric(self, coords: jnp.ndarray) -> jnp.ndarray:
@@ -211,9 +219,19 @@ def normalise_observer_scale(g: jnp.ndarray, g_obs: jnp.ndarray) -> jnp.ndarray:
   return g * jnp.outer(scale, scale)
 
 
-def get_metric_fn(model: MetricNN) -> Callable[[jnp.ndarray], jnp.ndarray]:
-  """Returns a function g(coords) -> (4,4) array."""
-  return lambda coords: model(coords)
+class ObserverScaledMetric(eqx.Module):
+  """
+  A MetricNN's metric, normalised by the observer's network metric g_obs
+  (see normalise_observer_scale).
+  """
+
+  network: MetricNN
+  g_obs: jnp.ndarray
+
+  def __call__(self, coords: jnp.ndarray) -> jnp.ndarray:
+    return normalise_observer_scale(
+      self.network._network_metric(coords), self.g_obs
+    )
 
 
 def clip_matter_density(model: MetricNN) -> MetricNN:

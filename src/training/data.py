@@ -87,6 +87,25 @@ def load_pantheon_plus(
   return z[mask], mu[mask], err[mask], direction[mask]
 
 
+def unique_rays(
+  z: jnp.ndarray, direction: jnp.ndarray
+) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+  """
+  The distinct (redshift, sky direction) pairs, and for each supernova the
+  index of its pair. Pantheon+ lists a supernova once per survey that
+  observed it, with the same redshift and position, so each ray is traced
+  once.
+
+  Returns (ray_z, ray_direction, ray_index) with z == ray_z[ray_index] and
+  direction == ray_direction[ray_index].
+  """
+  rows = np.column_stack([np.asarray(z), np.asarray(direction)])
+  _, first, inverse = np.unique(
+    rows, axis=0, return_index=True, return_inverse=True
+  )
+  return z[first], direction[first], jnp.asarray(inverse.reshape(-1))
+
+
 def load_bao_data(
   file_path: str = "data/bao_consensus.csv",
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:

@@ -3,7 +3,7 @@ import jax
 import jax.numpy as jnp
 
 from src.core.metric import MetricNN
-from src.training.loss import CMB_ACCURACY, cmb_fractions, get_cmb_loss
+from src.training.loss import CMB_ACCURACY, cmb_fractions, cmb_violations
 
 
 def _flrw(h):
@@ -12,6 +12,10 @@ def _flrw(h):
     return jnp.diag(jnp.array([-1.0, a_sq, a_sq, a_sq]))
 
   return metric
+
+
+def get_cmb_loss(metric, coords):
+  return cmb_violations(*cmb_fractions(metric, coords))
 
 
 def test_cmb_loss_outputs():
@@ -97,3 +101,52 @@ def test_cmb_loss_gradients_are_finite_at_initialisation():
   leaves = jax.tree_util.tree_leaves(eqx.filter(grads, eqx.is_array))
 
   assert all(jnp.all(jnp.isfinite(leaf)) for leaf in leaves)
+
+
+def test_expanding_flrw_meets_every_cmb_condition():
+  shear, contraction, gradient = cmb_fractions(
+    _flrw(0.3), jnp.array([-3.995, 0.2, -0.4, 0.6])
+  )
+
+  assert jnp.allclose(shear, 0.0, atol=1e-8)
+  assert jnp.allclose(contraction, 0.0, atol=1e-8)
+  assert jnp.allclose(gradient, 0.0, atol=1e-8)
+
+
+def test_contracting_flrw_contracts_on_every_axis():
+  # Every directional rate is contraction, so the fraction is 1.
+  shear, contraction, _ = cmb_fractions(
+    _flrw(-0.3), jnp.array([-3.995, 0.0, 0.0, 0.0])
+  )
+
+  assert jnp.allclose(shear, 0.0, atol=1e-8)
+  assert jnp.allclose(contraction, 1.0, atol=1e-6)
+
+
+def test_kasner_shear_and_contraction_fractions():
+  # Kasner p = (-1/3, 2/3, 2/3) at t = 2: H_i = (-1/6, 1/3, 1/3), H = 1/6,
+  # sigma^2 = 1/12. Shear: (1/12) / (1/36 + 1/12) = 3/4. Contraction:
+  # (1/36) / (1/36 + 1/9 + 1/9) = 1/9.
+  p = jnp.array([-1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0])
+
+  def metric(coords):
+    return jnp.diag(jnp.concatenate([jnp.array([-1.0]), coords[0] ** (2 * p)]))
+
+  shear, contraction, _ = cmb_fractions(metric, jnp.array([2.0, 0, 0, 0]))
+
+  assert jnp.allclose(shear, 0.75, atol=1e-5)
+  assert jnp.allclose(contraction, 1.0 / 9.0, atol=1e-5)
+
+
+def test_minkowski_scores_zero_on_the_cmb_fractions():
+  def metric(coords):
+    return jnp.diag(jnp.array([-1.0, 1.0, 1.0, 1.0]))
+
+  shear, contraction, gradient = cmb_fractions(
+    metric, jnp.array([-3.995, 0.1, 0.2, 0.3])
+  )
+
+  assert jnp.allclose(shear, 0.0, atol=1e-20)
+  assert jnp.allclose(contraction, 0.0, atol=1e-20)
+  # The square-root guard leaves a gradient of 1e-12 on flat geometry.
+  assert jnp.allclose(gradient, 0.0, atol=1e-11)

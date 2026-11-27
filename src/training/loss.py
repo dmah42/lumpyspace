@@ -1,5 +1,6 @@
 """
-Loss functions for the FLRW control baseline.
+Loss terms: the field equations and energy conditions at the collocation
+points, the supernova and BAO data, and the CMB boundary constraints.
 """
 
 from collections.abc import Callable
@@ -190,16 +191,10 @@ def get_efe_loss(
   # Compute mixed Einstein tensor G^m_n for coordinate invariance
   g_mixed = jnp.matmul(g_inv, g_mu_nu)
 
-  # In comoving coordinates, dust 4-velocity is u^mu = (1/sqrt(-g_00), 0, 0, 0).
-  # The mixed Stress-Energy Tensor T^mu_nu = rho * u^mu * u_nu:
-  # T^0_0 = -rho
-  # T^0_i = rho * g_0i / (-g_00)
-  # T^i_0 = 0, T^i_j = 0
-  # Protect against a near-zero lapse collapsing during early training.
-  neg_g00 = jnp.maximum(-g[0, 0], 1e-12)
-  t_mixed = jnp.zeros((4, 4))
-  t_mixed = t_mixed.at[0, 0].set(-current_density)
-  t_mixed = t_mixed.at[0, 1:4].set(current_density * g[0, 1:4] / neg_g00)
+  # Comoving dust, T^mu_nu = rho u^mu u_nu with u the comoving 4-velocity:
+  # T^0_0 = -rho, T^0_i = rho g_0i / (-g_00), and zero in the spatial rows.
+  u = comoving_four_velocity(g)
+  t_mixed = current_density * jnp.outer(u, g @ u)
 
   # Physics Residual (G^m_n - 8*pi*G * T^m_n = 0)
   residual_sq = jnp.mean(jnp.square(g_mixed - t_mixed))
@@ -225,35 +220,36 @@ def get_efe_loss(
 
 def get_data_loss(
   metric_fn: Callable[[jnp.ndarray], jnp.ndarray],
-  redshifts: jnp.ndarray,
+  ray_z: jnp.ndarray,
+  ray_directions: jnp.ndarray,
+  ray_index: jnp.ndarray,
   target_mu: jnp.ndarray,
   mu_err: jnp.ndarray,
-  directions: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
   """
   Data loss against Supernova distance modulus.
   dL is computed via the geodesic ray-tracer along each source's own sky
   direction. mu = 5 * log10(dL_mpc) + 25
 
+  Each distinct (redshift, direction) pair is traced once (see
+  data.unique_rays): supernova i uses ray ray_index[i], and target_mu and
+  mu_err are per supernova.
+
   Returns (l_sn, l_sn_cover, cover_sq):
     l_sn:       weighted chi-squared. Unreachable supernovae contribute zero
-                to the numerator but STILL COUNT in the denominator - with a
-                moving denominator the model could shed a badly-fit source by
-                making it unreachable, which is the same perverse incentive
-                the old compass had.
+                to the numerator but STILL COUNT in the denominator, so the
+                model cannot shed a badly-fit source by making it
+                unreachable.
     l_sn_cover: mean redshift shortfall over all supernovae. A hinge, so it
                 is exactly zero once every ray reaches its source.
     cover_sq:   mean squared shortfall, for the selection score. Plays no part
                 in the loss.
 
-  These are kept separate on purpose. Folding shortfall into the returned
-  distance (the old "Optimizer Compass") made the two failure modes fungible
-  inside one scalar, and the optimizer settled in a basin where neither was
-  solved.
+  The fit and the coverage are separate terms, so a wrong distance and an
+  unreached redshift cannot trade off inside one scalar.
   """
-  # To avoid a terminal firehose, we only log diagnostics for the first
-  # supernova in each batch.
-  should_log_batch = jnp.zeros(len(redshifts), dtype=bool).at[0].set(True)
+  # To avoid a terminal firehose, we only log diagnostics for the first ray.
+  should_log_batch = jnp.zeros(len(ray_z), dtype=bool).at[0].set(True)
 
   # Vectorize over redshifts, directions and logging flags
   v_get_dl = jax.vmap(
@@ -261,7 +257,10 @@ def get_data_loss(
       metric_fn, z, direction=d, should_log=sl
     )
   )
-  dl_mpc, z_reached = v_get_dl(redshifts, directions, should_log_batch)
+  ray_dl_mpc, ray_z_reached = v_get_dl(ray_z, ray_directions, should_log_batch)
+  redshifts = ray_z[ray_index]
+  dl_mpc = ray_dl_mpc[ray_index]
+  z_reached = ray_z_reached[ray_index]
 
   # A source is only fit if its ray actually got there. No abs() - a negative
   # distance is a failure, not something to quietly rectify.
@@ -359,21 +358,21 @@ def cmb_fractions(
   return shear, contraction, gradient
 
 
-def get_cmb_loss(
-  model: MetricNN,
-  coords: jnp.ndarray,
+def cmb_violations(
+  shear: jnp.ndarray,
+  contraction: jnp.ndarray,
+  gradient: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
   """
-  Computes the three CMB constraints at the deep past boundary: Expansion,
-  Shear (Isotropy), and Spatial Homogeneity.
+  The three CMB constraints at the deep past boundary, Expansion, Shear
+  (Isotropy) and Spatial Homogeneity, from the quantities cmb_fractions
+  returns.
 
-  Each is a linear hinge on its fraction from cmb_fractions, at the CMB
-  accuracy: sigma/H and contraction/H up to 1e-5, so their squared fractions
-  up to 1e-10, and the perturbation amplitude up to 1e-5. Returns
-  (l_expand, l_shear, l_spatial) before Augmented Lagrangian weighting.
+  Each is a linear hinge on its fraction at the CMB accuracy: sigma/H and
+  contraction/H up to 1e-5, so their squared fractions up to 1e-10, and the
+  perturbation amplitude up to 1e-5. Returns (l_expand, l_shear, l_spatial)
+  before Augmented Lagrangian weighting.
   """
-  shear, contraction, gradient = cmb_fractions(model, coords)
-
   l_expand = jnp.maximum(0.0, contraction - CMB_ACCURACY**2)
   l_shear = jnp.maximum(0.0, shear - CMB_ACCURACY**2)
   l_spatial = jnp.maximum(0.0, gradient - CMB_ACCURACY)

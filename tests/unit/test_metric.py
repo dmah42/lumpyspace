@@ -187,3 +187,34 @@ def test_normalised_metric_keeps_the_lorentzian_signature():
 
   assert int(jnp.sum(eigenvalues < 0)) == 1
   assert int(jnp.sum(eigenvalues > 0)) == 3
+
+
+def test_fixed_scale_metric_matches_the_model():
+  model = MetricNN(jax.random.PRNGKey(3))
+  coords = jax.random.uniform(jax.random.PRNGKey(4), (16, 4), minval=-1.0)
+  fixed = model.fixed_scale()
+
+  assert jnp.allclose(jax.vmap(fixed)(coords), jax.vmap(model)(coords))
+  assert jnp.allclose(
+    jax.jacfwd(fixed)(coords[0]), jax.jacfwd(model)(coords[0])
+  )
+
+
+def test_fixed_scale_gradients_match_the_model():
+  model = MetricNN(jax.random.PRNGKey(5))
+  coords = jnp.array([0.3, 0.1, -0.2, 0.4])
+
+  def through_model(m):
+    return jnp.sum(m(coords) ** 2)
+
+  def through_fixed(m):
+    return jnp.sum(m.fixed_scale()(coords) ** 2)
+
+  grads_model = eqx.filter_grad(through_model)(model)
+  grads_fixed = eqx.filter_grad(through_fixed)(model)
+  for a, b in zip(
+    jax.tree_util.tree_leaves(grads_model),
+    jax.tree_util.tree_leaves(grads_fixed),
+    strict=True,
+  ):
+    assert jnp.allclose(a, b)
