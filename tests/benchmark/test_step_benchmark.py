@@ -38,6 +38,7 @@ import pytest
 from src.core.metric import MetricNN
 from src.physics.geodesics import ray_ode_steps
 from src.training.data import load_bao_data, load_pantheon_plus
+from src.training.run import PRODUCTION
 from src.training.trainer import (
   make_optimizer,
   make_step,
@@ -51,18 +52,6 @@ WARMUP_ROUNDS = 2
 ROUNDS = 20
 PROFILE_STEPS = 3
 PROFILE_DIR = Path(".benchmarks/profiles")
-
-# The production run's settings (run.py). Of these, only whether w_bao is
-# zero changes what the step computes; the rest scale its terms.
-LEARNING_RATE = 1e-4
-PEAK_LEARNING_RATE = 3e-4
-KICK_PERIOD_0 = 500
-KICK_PERIOD_MULT = 1.5
-MAX_IMPULSE_STEPS = 100
-W_EFE = 2.0
-W_SN = 10.0
-W_BAO = 0.0
-W_SN_COVER = 2000.0
 
 
 def _commit() -> str:
@@ -117,22 +106,17 @@ def test_training_step(benchmark, request) -> None:
   # can switch on float64, which would time a different program.
   assert not jax.config.jax_enable_x64, "run the benchmark on its own"
 
-  # The production run's model and step keys (run.py).
-  model_key, train_key = jax.random.split(jax.random.PRNGKey(42))
+  # The production run's model and its first step's key, split as
+  # run_training and train_model split them.
+  model_key, train_key = jax.random.split(jax.random.PRNGKey(PRODUCTION.seed))
   _, step_key = jax.random.split(train_key)
   model = MetricNN(model_key)
 
-  optimizer = make_optimizer(
-    LEARNING_RATE,
-    PEAK_LEARNING_RATE,
-    KICK_PERIOD_0,
-    KICK_PERIOD_MULT,
-    MAX_IMPULSE_STEPS,
-  )
+  optimizer = make_optimizer(PRODUCTION)
   opt_state = optimizer.init(eqx.filter(model, eqx.is_array))
   inputs = step_data((load_pantheon_plus(), load_bao_data()))
   lambdas, w_penalties = penalty_arrays(starting_constraints())
-  step = make_step(optimizer, W_EFE, W_SN, W_BAO, W_SN_COVER)
+  step = make_step(optimizer, PRODUCTION)
   args = (model, opt_state, step_key, *inputs, lambdas, w_penalties)
 
   start = time.perf_counter()

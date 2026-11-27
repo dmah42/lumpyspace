@@ -9,24 +9,44 @@ import jax
 
 from src.core.metric import MetricNN
 from src.training.data import load_bao_data, load_pantheon_plus
-from src.training.trainer import train_model
+from src.training.trainer import TrainingConfig, train_model
+
+# The production run's settings. Anything that needs other settings derives
+# them from these with dataclasses.replace.
+PRODUCTION = TrainingConfig(
+  seed=42,
+  max_steps=100000,
+  target_loss=1e-6,
+  learning_rate=1e-4,
+  peak_learning_rate=3e-4,
+  kick_period_0=500,
+  kick_period_mult=1.5,
+  max_impulse_steps=100,
+  w_efe=2.0,
+  w_sn=10.0,
+  w_bao=0.0,
+  # Sized so that leaving a source unreachable is never cheaper than fitting
+  # it badly: w_sn_cover * (typical shortfall ~ 0.25) >= w_sn * (chi^2 of a
+  # bad fit ~ 50). Safe to set high because l_sn_cover is a hinge - it is
+  # exactly zero once coverage is achieved, so it costs nothing at
+  # convergence, unlike a weight on a term with a nonzero floor.
+  w_sn_cover=2000.0,
+  adaptive_check_interval=1000,
+  best_warmup_steps=1000,
+)
 
 
 def run_training(
-  max_steps: int = 100000,
-  learning_rate: float = 1e-4,
+  config: TrainingConfig,
   checkpoint_path: str = "checkpoints/pinn_metric.eqx",
   log_path: str = "logs/training_metrics.csv",
-  w_efe: float = 2.0,
-  w_sn: float = 10.0,
-  w_bao: float = 5.0,
+  penalty_log_path: str = "logs/penalty_events.csv",
 ) -> None:
   """
   Orchestrates the full training pipeline on the real dataset.
   """
   # 1. Setup PRNG
-  key = jax.random.PRNGKey(42)
-  model_key, train_key = jax.random.split(key)
+  model_key, train_key = jax.random.split(jax.random.PRNGKey(config.seed))
 
   # 2. Load Real Data
   print("Loading Pantheon+ Supernova dataset...")
@@ -61,15 +81,11 @@ def run_training(
   train_model(
     model,
     combined_data,
-    max_steps=max_steps,
-    learning_rate=learning_rate,
+    train_key,
+    config,
     log_path=log_path,
-    peak_learning_rate=3e-4,
+    penalty_log_path=penalty_log_path,
     checkpoint_path=checkpoint_path,
-    key=train_key,
-    w_efe=w_efe,
-    w_sn=w_sn,
-    w_bao=w_bao,
     resume=resume,
   )
 
@@ -78,4 +94,4 @@ def run_training(
 
 
 if __name__ == "__main__":
-  run_training(w_bao=0.0)
+  run_training(PRODUCTION)

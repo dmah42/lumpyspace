@@ -3,6 +3,7 @@ Training library for the PINN, including early stopping and telemetry.
 """
 
 import csv
+import dataclasses
 import math
 import os
 from collections.abc import Callable
@@ -148,6 +149,34 @@ StepResult = tuple[
 ]
 
 
+@dataclasses.dataclass(frozen=True)
+class TrainingConfig:
+  """
+  The settings of a training run. run.PRODUCTION holds the production run's.
+  """
+
+  # The seed of the model's initialisation and the training keys.
+  seed: int
+  max_steps: int
+  # Training stops once the loss falls below this.
+  target_loss: float
+  # The geometric SGDR learning-rate schedule (see scheduler.py).
+  learning_rate: float
+  peak_learning_rate: float
+  kick_period_0: int
+  kick_period_mult: float
+  max_impulse_steps: int
+  # Loss weights. At w_bao = 0 the step leaves BAO out.
+  w_efe: float
+  w_sn: float
+  w_bao: float
+  w_sn_cover: float
+  # Steps between the adaptive penalty checks.
+  adaptive_check_interval: int
+  # The opening steps, kept out of best-checkpoint selection.
+  best_warmup_steps: int
+
+
 @contextmanager
 def _get_log_writer(
   log_path: str | None, fieldnames: list[str], resume: bool = False
@@ -233,20 +262,14 @@ def step_data(data: TrainingData) -> tuple[jnp.ndarray, ...]:
   return (ray_z, ray_dir, ray_index, sn_mu, sn_err, *bao_data)
 
 
-def make_optimizer(
-  learning_rate: float,
-  peak_learning_rate: float,
-  kick_period_0: int,
-  kick_period_mult: float,
-  max_impulse_steps: int,
-) -> optax.GradientTransformation:
+def make_optimizer(config: TrainingConfig) -> optax.GradientTransformation:
   """Adam on the geometric SGDR schedule."""
   lr_schedule = create_geometric_sgdr_schedule(
-    learning_rate=learning_rate,
-    peak_learning_rate=peak_learning_rate,
-    kick_period_0=kick_period_0,
-    kick_period_mult=kick_period_mult,
-    max_impulse_steps=max_impulse_steps,
+    learning_rate=config.learning_rate,
+    peak_learning_rate=config.peak_learning_rate,
+    kick_period_0=config.kick_period_0,
+    kick_period_mult=config.kick_period_mult,
+    max_impulse_steps=config.max_impulse_steps,
   )
 
   # Use gradient clipping to stabilize training for the MLP, but let the
@@ -270,11 +293,7 @@ def make_optimizer(
 
 
 def make_step(
-  optimizer: optax.GradientTransformation,
-  w_efe: float,
-  w_sn: float,
-  w_bao: float,
-  w_sn_cover: float,
+  optimizer: optax.GradientTransformation, config: TrainingConfig
 ) -> Callable[..., StepResult]:
   """
   The jitted training step: one optimizer update of the model on the full
@@ -353,7 +372,7 @@ def make_step(
       total_phys = physics_loss(
         l_phys_raw_vals,
         w_4d_vals,
-        w_efe,
+        config.w_efe,
         efe_violations,
         lambdas[METRIC_EFE],
         w_penalties[METRIC_EFE],
@@ -398,7 +417,7 @@ def make_step(
       # 3. BAO Loss (3D Chi-squared), traced only when it is weighted.
       l_bao = (
         get_bao_loss(metric, bao_z, bao_dm, bao_dh, bao_cov)
-        if w_bao > 0.0
+        if config.w_bao > 0.0
         else jnp.array(0.0)
       )
 
@@ -408,9 +427,9 @@ def make_step(
       total_loss = (
         total_phys
         + cmb_penalty
-        + w_sn * l_sn
-        + w_bao * l_bao
-        + w_sn_cover * l_sn_cover
+        + config.w_sn * l_sn
+        + config.w_bao * l_bao
+        + config.w_sn_cover * l_sn_cover
       )
       return total_loss, {
         METRIC_LOSS: total_loss,
@@ -453,43 +472,20 @@ def train_model(
   model: MetricNN,
   data: TrainingData,
   key: jax.Array,
-  max_steps: int = 10000,
-  learning_rate: float = 1e-4,
-  target_loss: float = 1e-6,
-  kick_period_0: int = 500,
-  kick_period_mult: float = 1.5,
-  peak_learning_rate: float = 1e-3,
-  log_path: str | None = "logs/training_metrics.csv",
-  penalty_log_path: str | None = "logs/penalty_events.csv",
-  checkpoint_path: str | None = None,
-  w_efe: float = 2.0,
-  w_sn: float = 10.0,
-  w_bao: float = 0.5,
-  # Sized so that leaving a source unreachable is never cheaper than fitting
-  # it badly: w_sn_cover * (typical shortfall ~ 0.25) >= w_sn * (chi^2 of a
-  # bad fit ~ 50). Safe to set high because l_sn_cover is a hinge - it is
-  # exactly zero once coverage is achieved, so it costs nothing at
-  # convergence, unlike a weight on a term with a nonzero floor.
-  w_sn_cover: float = 2000.0,
-  adaptive_check_interval: int = 1000,
-  best_warmup_steps: int = 1000,
-  resume: bool = False,
-  max_impulse_steps: int = 100,
+  config: TrainingConfig,
+  log_path: str | None,
+  penalty_log_path: str | None,
+  checkpoint_path: str | None,
+  resume: bool,
 ) -> MetricNN:
   """
   Executes the training loop for the PINN.
   Minimizes combined EFE and Data residuals with early stopping and telemetry.
   """
-  optimizer = make_optimizer(
-    learning_rate,
-    peak_learning_rate,
-    kick_period_0,
-    kick_period_mult,
-    max_impulse_steps,
-  )
+  optimizer = make_optimizer(config)
   opt_state = optimizer.init(eqx.filter(model, eqx.is_array))
   inputs = step_data(data)
-  step = make_step(optimizer, w_efe, w_sn, w_bao, w_sn_cover)
+  step = make_step(optimizer, config)
 
   # Training State for early stopping
   best_step: int | None = None
@@ -523,13 +519,16 @@ def train_model(
       penalty_log_path, PENALTY_LOG_FIELDNAMES, resume=resume
     ) as penalty_writer_context,
   ):
-    for i in range(max_steps):
+    for i in range(config.max_steps):
       current_step = start_step + i
 
       # Stop once a full SGDR cycle has passed without a new best step. Until
       # the first best step, max_steps is the bound.
       if best_step is not None and full_cycle_without_improvement(
-        current_step, best_step, kick_period_0, kick_period_mult
+        current_step,
+        best_step,
+        config.kick_period_0,
+        config.kick_period_mult,
       ):
         print(
           f"No new best step since step {best_step}; "
@@ -563,7 +562,9 @@ def train_model(
       for k in CONSTRAINT_METRICS:
         manager = constraints[k]
         val = float(metrics[k])
-        action = manager.update(val, current_step, adaptive_check_interval)
+        action = manager.update(
+          val, current_step, config.adaptive_check_interval
+        )
         if action in (PenaltyAction.BUMPED, PenaltyAction.DECAYED):
           w_val = manager.scheduler.w_penalty
           verb = "bumped" if action == PenaltyAction.BUMPED else "decayed"
@@ -621,7 +622,7 @@ def train_model(
         print(f"CRITICAL: NaN loss detected at step {current_step}.")
         break
 
-      if current_loss < target_loss:
+      if current_loss < config.target_loss:
         print(
           f"Target loss reached at step {current_step}. "
           f"Final loss: {current_loss:.6e}"
@@ -633,7 +634,9 @@ def train_model(
       # term and is held back only by supernova coverage, so
       # best_warmup_steps keeps the opening steps, before the geometry carries
       # structure, out of selection.
-      if current_step >= best_warmup_steps and current_score < best_score:
+      if (
+        current_step >= config.best_warmup_steps and current_score < best_score
+      ):
         best_score = current_score
         best_step = current_step
         if checkpoint_path:

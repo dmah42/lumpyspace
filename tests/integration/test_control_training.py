@@ -3,12 +3,14 @@ Integration test for the training loop using mock data.
 """
 
 import csv
+import dataclasses
 
 import jax
 import jax.numpy as jnp
 
 from src.core.metric import MetricNN
 from src.training.data import load_mock_data
+from src.training.run import PRODUCTION
 from src.training.trainer import train_model
 
 
@@ -71,11 +73,12 @@ def test_control_training_loop() -> None:
   trained_model = train_model(
     model,
     combined_data,
-    max_steps=5,
-    learning_rate=1e-4,
-    key=train_key,
+    train_key,
+    dataclasses.replace(PRODUCTION, max_steps=5),
     log_path=None,
     penalty_log_path=None,
+    checkpoint_path=None,
+    resume=False,
   )
 
   assert trained_model is not None
@@ -92,22 +95,24 @@ def test_resume_logs_each_step_once(tmp_path) -> None:
   combined_data = _mock_training_data()
   checkpoint_path = str(tmp_path / "pinn.eqx")
   log_path = str(tmp_path / "training_metrics.csv")
+  config = dataclasses.replace(PRODUCTION, max_steps=11)
 
   # Steps 0-10 log at 0 and 10, and the latest checkpoint is step 10.
   model = train_model(
     MetricNN(model_key),
     combined_data,
     train_key,
-    max_steps=11,
+    config,
     log_path=log_path,
     penalty_log_path=None,
     checkpoint_path=checkpoint_path,
+    resume=False,
   )
   train_model(
     model,
     combined_data,
     train_key,
-    max_steps=11,
+    config,
     log_path=log_path,
     penalty_log_path=None,
     checkpoint_path=checkpoint_path,
