@@ -12,7 +12,7 @@ import jax.numpy as jnp
 from src.core.kinematics import (
   comoving_four_velocity,
   comoving_kinematics,
-  comoving_spatial_metric,
+  comoving_spatial_det,
 )
 from src.core.metric import MetricNN
 from src.core.tensors import get_ricci_tensor
@@ -183,9 +183,7 @@ def get_efe_loss(
   # Comoving dust conserves rho * sqrt(det h), where h is the spatial metric
   # in the dust's own rest frame, so its density dilutes as 1 / sqrt(det h).
   # kappa_rho_0 is the density where det h = 1.
-  rest_volume_sq = jnp.maximum(
-    jnp.linalg.det(comoving_spatial_metric(g)), 1e-24
-  )
+  rest_volume_sq = jnp.maximum(comoving_spatial_det(g), 1e-24)
   current_density = kappa_rho_0 / jnp.sqrt(rest_volume_sq)
 
   # Compute mixed Einstein tensor G^m_n for coordinate invariance

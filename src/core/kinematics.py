@@ -47,6 +47,25 @@ def comoving_spatial_metric(g: jnp.ndarray) -> jnp.ndarray:
   return g[1:4, 1:4] + jnp.outer(shift, shift) / neg_g00
 
 
+def comoving_spatial_det(g: jnp.ndarray) -> jnp.ndarray:
+  """
+  det h_ij of the rest-frame spatial metric (see comoving_spatial_metric).
+
+  h is the spatial block A = g_ij plus the rank-one shift term
+  g_0i g_0j / (-g_00), so by the matrix determinant lemma
+    det h = det A + g_0i adj(A)^ij g_0j / (-g_00).
+  Every factor is of the order of the metric's components, so this stays
+  accurate in float32 when a small lapse makes h nearly rank one, where
+  factorising h loses every digit. The adjugate is finite for a singular A.
+  """
+  neg_g00 = jnp.maximum(-g[0, 0], _NEG_G00_FLOOR)
+  shift = g[0, 1:4]
+  a1, a2, a3 = g[1:4, 1], g[1:4, 2], g[1:4, 3]
+  # The rows of adj(A) are the cross products of A's columns.
+  adj = jnp.stack([jnp.cross(a2, a3), jnp.cross(a3, a1), jnp.cross(a1, a2)])
+  return jnp.dot(a1, adj[0]) + shift @ adj @ shift / neg_g00
+
+
 def comoving_kinematics(g: jnp.ndarray, dg: jnp.ndarray) -> Kinematics:
   """
   Expansion and shear of the comoving congruence.

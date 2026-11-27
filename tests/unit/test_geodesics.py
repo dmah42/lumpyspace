@@ -16,9 +16,6 @@ from src.physics.geodesics import (
   ray_ode_steps,
 )
 
-# Enable float64 for high-precision physics checks
-jax.config.update("jax_enable_x64", True)
-
 
 def test_minkowski_geodesic():
   """
@@ -238,7 +235,7 @@ def test_null_direction_is_null_with_unit_frequency():
 
   k = make_null_direction(g, jnp.array([0.3, -0.5, 0.8]))
 
-  assert float(jnp.einsum("mn,m,n->", g, k, k)) == pytest.approx(0.0, abs=1e-10)
+  assert float(jnp.einsum("mn,m,n->", g, k, k)) == pytest.approx(0.0, abs=1e-6)
   u = comoving_four_velocity(g)
   assert float(-jnp.einsum("mn,m,n->", g, u, k)) == pytest.approx(1.0)
 

@@ -45,6 +45,7 @@ from src.training.trainer import (
   penalty_arrays,
   starting_constraints,
   step_data,
+  step_learning_rate,
 )
 
 PANTHEON_PATH = "data/pantheon_plus.dat"
@@ -102,22 +103,26 @@ def _gpu_state() -> dict[str, int | None]:
 def test_training_step(benchmark, request) -> None:
   if not os.path.exists(PANTHEON_PATH):
     pytest.skip(f"{PANTHEON_PATH} not found; run scripts/download_pantheon.py")
-  # Production trains in float32. Another test module in the same session
-  # can switch on float64, which would time a different program.
-  assert not jax.config.jax_enable_x64, "run the benchmark on its own"
-
   # The production run's model and its first step's key, split as
   # run_training and train_model split them.
   model_key, train_key = jax.random.split(jax.random.PRNGKey(PRODUCTION.seed))
   _, step_key = jax.random.split(train_key)
   model = MetricNN(model_key)
 
-  optimizer = make_optimizer(PRODUCTION)
+  optimizer = make_optimizer()
   opt_state = optimizer.init(eqx.filter(model, eqx.is_array))
   inputs = step_data((load_pantheon_plus(), load_bao_data()))
   lambdas, w_penalties = penalty_arrays(starting_constraints())
   step = make_step(optimizer, PRODUCTION)
-  args = (model, opt_state, step_key, *inputs, lambdas, w_penalties)
+  args = (
+    model,
+    opt_state,
+    step_key,
+    step_learning_rate(0, PRODUCTION),
+    *inputs,
+    lambdas,
+    w_penalties,
+  )
 
   start = time.perf_counter()
   # eqx.filter_jit is typed as returning a plain Callable; the object it
@@ -145,6 +150,7 @@ def test_training_step(benchmark, request) -> None:
       "ode_steps_max": int(jnp.max(ode_steps)),
       "rays": len(ray_z),
       "device": jax.devices()[0].device_kind,
+      "matmul_precision": jax.config.jax_default_matmul_precision,
       **_gpu_state(),
       "metrics": {k: float(v) for k, v in jax.device_get(metrics).items()},
     }

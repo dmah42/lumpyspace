@@ -63,8 +63,8 @@ from src.training.sampling import (
 from src.training.scheduler import (
   START_W,
   PenaltyAction,
-  create_geometric_sgdr_schedule,
   full_cycle_without_improvement,
+  sgdr_learning_rate,
 )
 from src.training.selection import (
   METRIC_SCORE,
@@ -262,15 +262,25 @@ def step_data(data: TrainingData) -> tuple[jnp.ndarray, ...]:
   return (ray_z, ray_dir, ray_index, sn_mu, sn_err, *bao_data)
 
 
-def make_optimizer(config: TrainingConfig) -> optax.GradientTransformation:
-  """Adam on the geometric SGDR schedule."""
-  lr_schedule = create_geometric_sgdr_schedule(
-    learning_rate=config.learning_rate,
-    peak_learning_rate=config.peak_learning_rate,
-    kick_period_0=config.kick_period_0,
-    kick_period_mult=config.kick_period_mult,
-    max_impulse_steps=config.max_impulse_steps,
+def step_learning_rate(step: int, config: TrainingConfig) -> jnp.ndarray:
+  """The learning rate of the given step on the geometric SGDR schedule."""
+  return jnp.asarray(
+    sgdr_learning_rate(
+      step,
+      config.learning_rate,
+      config.peak_learning_rate,
+      config.kick_period_0,
+      config.kick_period_mult,
+      config.max_impulse_steps,
+    )
   )
+
+
+def make_optimizer() -> optax.GradientTransformation:
+  """
+  Adam, at the learning rate the step sets in its state (see make_step), so
+  the schedule is computed on the host in exact arithmetic.
+  """
 
   # Use gradient clipping to stabilize training for the MLP, but let the
   # matter density learn independently so it is not suppressed. It lives in
@@ -284,12 +294,18 @@ def make_optimizer(config: TrainingConfig) -> optax.GradientTransformation:
       is_leaf=lambda x: x is None,
     )
 
-  optimizers = {
-    "mlp": optax.chain(optax.clip_by_global_norm(1.0), optax.adam(lr_schedule)),
-    "density": optax.adam(lambda s: lr_schedule(s) * 100.0),
-  }
+  def optimizer(learning_rate):
+    return optax.multi_transform(
+      {
+        "mlp": optax.chain(
+          optax.clip_by_global_norm(1.0), optax.adam(learning_rate)
+        ),
+        "density": optax.adam(learning_rate * 100.0),
+      },
+      label_fn,
+    )
 
-  return optax.multi_transform(optimizers, label_fn)
+  return optax.inject_hyperparams(optimizer)(learning_rate=0.0)
 
 
 def make_step(
@@ -297,8 +313,10 @@ def make_step(
 ) -> Callable[..., StepResult]:
   """
   The jitted training step: one optimizer update of the model on the full
-  loss, with fresh collocation points drawn from the key. It takes
-  (model, opt_state, key, *step_data(data), lambdas, w_penalties).
+  loss, with fresh collocation points drawn from the key and the learning
+  rate from step_learning_rate. It takes
+  (model, opt_state, key, learning_rate, *step_data(data), lambdas,
+  w_penalties).
   """
 
   @eqx.filter_jit
@@ -306,6 +324,7 @@ def make_step(
     model: MetricNN,
     opt_state: optax.OptState,
     key: jax.Array,
+    learning_rate: jnp.ndarray,
     ray_z: jnp.ndarray,
     ray_dir: jnp.ndarray,
     ray_index: jnp.ndarray,
@@ -455,6 +474,9 @@ def make_step(
       model
     )
 
+    opt_state = optax.tree_utils.tree_set(
+      opt_state, learning_rate=learning_rate
+    )
     updates, opt_state = optimizer.update(
       grads, opt_state, eqx.filter(model, eqx.is_array)
     )
@@ -482,7 +504,7 @@ def train_model(
   Executes the training loop for the PINN.
   Minimizes combined EFE and Data residuals with early stopping and telemetry.
   """
-  optimizer = make_optimizer(config)
+  optimizer = make_optimizer()
   opt_state = optimizer.init(eqx.filter(model, eqx.is_array))
   inputs = step_data(data)
   step = make_step(optimizer, config)
@@ -540,7 +562,13 @@ def train_model(
 
       lambdas, w_penalties = penalty_arrays(constraints)
       model, opt_state, _, metrics = step(
-        model, opt_state, subkey, *inputs, lambdas, w_penalties
+        model,
+        opt_state,
+        subkey,
+        step_learning_rate(current_step, config),
+        *inputs,
+        lambdas,
+        w_penalties,
       )
       # One device-to-host transfer for every metric of the step.
       metrics = jax.device_get(metrics)

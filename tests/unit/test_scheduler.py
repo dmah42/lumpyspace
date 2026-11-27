@@ -1,4 +1,4 @@
-import jax.numpy as jnp
+import pytest
 
 from src.training.constraints import ConstraintManager
 from src.training.scheduler import (
@@ -8,9 +8,9 @@ from src.training.scheduler import (
   START_W,
   AdaptivePenaltyState,
   PenaltyAction,
-  create_geometric_sgdr_schedule,
   full_cycle_without_improvement,
   sgdr_cycle_index,
+  sgdr_learning_rate,
 )
 
 
@@ -136,66 +136,62 @@ def test_adaptive_penalty_state_respects_max_w():
   assert state.w_penalty == MAX_W
 
 
-def test_geometric_sgdr_schedule():
-  schedule = create_geometric_sgdr_schedule(
-    learning_rate=1e-4,
-    peak_learning_rate=1e-3,
-    kick_period_0=100,
-    kick_period_mult=2.0,
-    max_impulse_steps=100,
+def _learning_rate(step, kick_period_0, kick_period_mult, max_impulse_steps):
+  return sgdr_learning_rate(
+    step, 1e-4, 1e-3, kick_period_0, kick_period_mult, max_impulse_steps
   )
+
+
+def test_geometric_sgdr_schedule():
+  def lr(step):
+    return _learning_rate(step, 100, 2.0, 100)
 
   # Cycle 0: Length 100 (steps 0 to 99)
   # Decay length = min(20, 100) = 20
   # At step 0, progress = 0.0, cosine_val = 1.0 -> lr = 1e-3
-  assert jnp.isclose(schedule(0), 1e-3)
+  assert lr(0) == pytest.approx(1e-3)
 
   # At step 10, progress = 0.5, cosine_val = 0.5 -> lr = 5.5e-4
-  assert jnp.isclose(schedule(10), 1e-4 + (1e-3 - 1e-4) * 0.5)
+  assert lr(10) == pytest.approx(1e-4 + (1e-3 - 1e-4) * 0.5)
 
   # At step 20, progress = 1.0, cosine_val = 0.0 -> lr = 1e-4
-  assert jnp.isclose(schedule(20), 1e-4)
+  assert lr(20) == pytest.approx(1e-4)
 
   # At step 99, progress = 1.0, cosine_val = 0.0 -> lr = 1e-4
-  assert jnp.isclose(schedule(99), 1e-4)
+  assert lr(99) == pytest.approx(1e-4)
 
   # Cycle 1: Length 200 (steps 100 to 299)
   # Decay length = min(40, 100) = 40
   # At step 100 (start of new cycle), progress = 0.0 -> lr = 1e-3
-  assert jnp.isclose(schedule(100), 1e-3)
+  assert lr(100) == pytest.approx(1e-3)
 
   # At step 140, progress = 1.0 -> lr = 1e-4
-  assert jnp.isclose(schedule(140), 1e-4)
+  assert lr(140) == pytest.approx(1e-4)
 
   # Cycle 2: Length 400 (steps 300 to 699)
   # Decay length = min(80, 100) = 80
   # At step 300 (start of new cycle), progress = 0.0 -> lr = 1e-3
-  assert jnp.isclose(schedule(300), 1e-3)
+  assert lr(300) == pytest.approx(1e-3)
 
 
 def test_geometric_sgdr_schedule_impulse_cap():
   # Cap impulse at 30 steps
-  schedule = create_geometric_sgdr_schedule(
-    learning_rate=1e-4,
-    peak_learning_rate=1e-3,
-    kick_period_0=100,
-    kick_period_mult=2.0,
-    max_impulse_steps=30,
-  )
+  def lr(step):
+    return _learning_rate(step, 100, 2.0, 30)
 
   # Cycle 1: Length 200 (steps 100 to 299)
   # 200 / 5 = 40, but capped at 30!
   # At step 100: start of kick
-  assert jnp.isclose(schedule(100), 1e-3)
+  assert lr(100) == pytest.approx(1e-3)
 
   # At step 115: midpoint of 30-step decay
-  assert jnp.isclose(schedule(115), 1e-4 + (1e-3 - 1e-4) * 0.5)
+  assert lr(115) == pytest.approx(1e-4 + (1e-3 - 1e-4) * 0.5)
 
   # At step 130: decay complete
-  assert jnp.isclose(schedule(130), 1e-4)
+  assert lr(130) == pytest.approx(1e-4)
 
   # At step 140: stays flat at baseline (would still be decaying without cap)
-  assert jnp.isclose(schedule(140), 1e-4)
+  assert lr(140) == pytest.approx(1e-4)
 
 
 def test_sgdr_cycle_index_integer_boundaries():
@@ -234,16 +230,8 @@ def test_sgdr_cycle_index_matches_schedule_restarts():
   # schedule increases must be exactly the steps where the cycle index
   # increments. Uses the production kick parameters, whose cycle boundaries
   # are fractional from the fourth restart onward.
-  schedule = create_geometric_sgdr_schedule(
-    learning_rate=1e-4,
-    peak_learning_rate=1e-3,
-    kick_period_0=500,
-    kick_period_mult=1.5,
-    max_impulse_steps=100,
-  )
-  steps = jnp.arange(11000)
-  lr = schedule(steps)
-  schedule_restarts = {int(s) for s in steps[1:][lr[1:] > lr[:-1]]}
+  lr = [_learning_rate(s, 500, 1.5, 100) for s in range(11000)]
+  schedule_restarts = {s for s in range(1, 11000) if lr[s] > lr[s - 1]}
   index_restarts = {
     s
     for s in range(1, 11000)

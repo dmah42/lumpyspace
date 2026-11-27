@@ -4,9 +4,7 @@ Schedulers for dynamically updating hyperparameter penalties during training.
 
 import dataclasses
 import enum
-from collections.abc import Callable
-
-import jax.numpy as jnp
+import math
 
 # The fraction of the previous violation that the current violation must drop
 # below to avoid a penalty bump. E.g., 0.95 means the violation must improve by
@@ -95,59 +93,55 @@ class AdaptivePenaltyState:
       self.ema_violation = 0.9 * self.ema_violation + 0.1 * current_violation
 
 
-def create_geometric_sgdr_schedule(
+def _sgdr_cycle(
+  step: int, kick_period_0: int, kick_period_mult: float
+) -> tuple[int, float, float]:
+  """
+  The index, start and length of the SGDR cycle containing step. The cycle
+  lengths grow geometrically, T_n = T_0 M^n, and each cycle starts where the
+  one before it ends, at T_0 (M^n - 1) / (M - 1).
+  """
+  cycle = 0
+  cycle_start = 0.0
+  cycle_length = float(kick_period_0)
+  while step >= cycle_start + cycle_length:
+    cycle += 1
+    cycle_start += cycle_length
+    cycle_length *= kick_period_mult
+  return cycle, cycle_start, cycle_length
+
+
+def sgdr_learning_rate(
+  step: int,
   learning_rate: float,
   peak_learning_rate: float,
   kick_period_0: int,
   kick_period_mult: float,
   max_impulse_steps: int,
-) -> Callable:
+) -> float:
   """
-  Creates a periodic learning rate schedule to continuously kick the model out
-  of local minima. Decays rapidly, then stays flat at baseline.
+  The learning rate at step of a periodic schedule that kicks the model out
+  of local minima. Each SGDR cycle starts at peak_learning_rate, decays on a
+  cosine to learning_rate, and stays there until the next cycle.
 
-  Uses geometric progression for the cycle lengths: T_i = T_0 * M^i.
-  Caps the cosine decay duration at max_impulse_steps to prevent extended
-  high-temperature burns in late geometric cycles.
+  The decay lasts a fifth of the cycle, capped at max_impulse_steps to
+  prevent extended high-learning-rate burns in late geometric cycles
+  (Loshchilov & Hutter 2017; WSD paradigm).
   """
-
-  def schedule(step):
-    t_0 = float(kick_period_0)
-    m = float(kick_period_mult)
-
-    n = jnp.floor(jnp.log(1.0 + step * (m - 1.0) / t_0) / jnp.log(m))
-    cycle_start = t_0 * (m**n - 1.0) / (m - 1.0)
-    cycle_length = t_0 * (m**n)
-    cycle_step = step - cycle_start
-
-    # Cap the impulse duration to prevent extended high-LR burns in late
-    # geometric cycles (Loshchilov & Hutter 2017; WSD paradigm).
-    decay_length = jnp.minimum(cycle_length / 5.0, float(max_impulse_steps))
-
-    progress = jnp.minimum(cycle_step / decay_length, 1.0)
-    cosine_val = 0.5 * (1.0 + jnp.cos(jnp.pi * progress))
-
-    return learning_rate + (peak_learning_rate - learning_rate) * cosine_val
-
-  return schedule
+  _, cycle_start, cycle_length = _sgdr_cycle(
+    step, kick_period_0, kick_period_mult
+  )
+  decay_length = min(cycle_length / 5.0, float(max_impulse_steps))
+  progress = min((step - cycle_start) / decay_length, 1.0)
+  cosine_val = 0.5 * (1.0 + math.cos(math.pi * progress))
+  return learning_rate + (peak_learning_rate - learning_rate) * cosine_val
 
 
 def sgdr_cycle_index(
   step: int, kick_period_0: int, kick_period_mult: float
 ) -> int:
-  """
-  Returns the index of the SGDR cycle containing step, using the same
-  geometric cycle lengths as create_geometric_sgdr_schedule: cycle n starts
-  at T_0 * (M^n - 1) / (M - 1).
-  """
-  cycle = 0
-  cycle_length = float(kick_period_0)
-  cycle_end = cycle_length
-  while step >= cycle_end:
-    cycle += 1
-    cycle_length *= kick_period_mult
-    cycle_end += cycle_length
-  return cycle
+  """The index of the SGDR cycle containing step (see _sgdr_cycle)."""
+  return _sgdr_cycle(step, kick_period_0, kick_period_mult)[0]
 
 
 def full_cycle_without_improvement(

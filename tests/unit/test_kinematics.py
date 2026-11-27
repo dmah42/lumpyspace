@@ -1,7 +1,11 @@
 import jax
 import jax.numpy as jnp
 
-from src.core.kinematics import comoving_kinematics, comoving_spatial_metric
+from src.core.kinematics import (
+  comoving_kinematics,
+  comoving_spatial_det,
+  comoving_spatial_metric,
+)
 
 
 def _kinematics(metric_fn, coords):
@@ -81,3 +85,59 @@ def test_comoving_spatial_metric():
   h = comoving_spatial_metric(_bell_metric(1.0)(jnp.array([v, 0.0, 0.0, 0.0])))
   assert jnp.allclose(h[0, 0], 1.0 / (1.0 - v**2), atol=1e-6)
   assert jnp.allclose(h[1:, 1:], jnp.eye(2))
+
+
+def test_comoving_spatial_det_is_the_determinant_of_h():
+  # Lapse, shift and an anisotropic, non-diagonal spatial block.
+  g = jnp.array(
+    [
+      [-1.2, 0.1, -0.05, 0.02],
+      [0.1, 2.0, 0.3, 0.0],
+      [-0.05, 0.3, 0.8, 0.1],
+      [0.02, 0.0, 0.1, 1.4],
+    ]
+  )
+
+  assert jnp.allclose(
+    comoving_spatial_det(g),
+    jnp.linalg.det(comoving_spatial_metric(g)),
+    rtol=1e-6,
+  )
+
+
+def test_comoving_spatial_det_without_shift_ignores_the_lapse():
+  # h = g_ij when the shift is zero, even where the lapse has collapsed.
+  g = jnp.diag(jnp.array([0.0, 1.5, 2.0, 3.0]))
+
+  assert jnp.allclose(comoving_spatial_det(g), 9.0)
+
+
+def test_comoving_spatial_det_stays_accurate_at_a_collapsed_lapse():
+  # At g_00 = 0 the floored lapse makes h = I + s s^T / 1e-12 nearly rank
+  # one. Its determinant is 1 + |s|^2 / 1e-12, which factorising h in
+  # float32 loses entirely.
+  g = jnp.array(
+    [
+      [0.0, 0.2, -0.1, 0.0],
+      [0.2, 1.0, 0.0, 0.0],
+      [-0.1, 0.0, 1.0, 0.0],
+      [0.0, 0.0, 0.0, 1.0],
+    ]
+  )
+
+  assert jnp.allclose(comoving_spatial_det(g), 1.0 + 0.05 / 1e-12, rtol=1e-6)
+
+
+def test_comoving_spatial_det_with_a_singular_spatial_block():
+  # g_ij = diag(1, 1, 0) is singular, but the shift along z gives h a
+  # thickness there: h = diag(1, 1, 0.01), so det h = 0.01.
+  g = jnp.array(
+    [
+      [-1.0, 0.0, 0.0, 0.1],
+      [0.0, 1.0, 0.0, 0.0],
+      [0.0, 0.0, 1.0, 0.0],
+      [0.1, 0.0, 0.0, 0.0],
+    ]
+  )
+
+  assert jnp.allclose(comoving_spatial_det(g), 0.01, rtol=1e-6)

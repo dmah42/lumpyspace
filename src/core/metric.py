@@ -8,7 +8,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 
-from src.core.kinematics import comoving_kinematics, comoving_spatial_metric
+from src.core.kinematics import comoving_kinematics, comoving_spatial_det
 
 # The observer today. The spatial scale is normalised so that det h = 1 here.
 OBSERVER_COORDS = jnp.array([1.0, 0.0, 0.0, 0.0])
@@ -214,7 +214,7 @@ def normalise_observer_scale(g: jnp.ndarray, g_obs: jnp.ndarray) -> jnp.ndarray:
   One coordinate unit is then one unit of proper length at the observer, and
   a uniform rescaling of the spatial lengths leaves the result unchanged.
   """
-  s = jnp.linalg.det(comoving_spatial_metric(g_obs)) ** (-1.0 / 6.0)
+  s = comoving_spatial_det(g_obs) ** (-1.0 / 6.0)
   scale = jnp.array([1.0, s, s, s])
   return g * jnp.outer(scale, scale)
 

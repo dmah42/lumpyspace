@@ -3,13 +3,9 @@ Unit tests for the tensor calculus engine.
 Verifies the Ricci tensor implementation against analytic solutions.
 """
 
-import jax
 import jax.numpy as jnp
 
 from src.core.tensors import get_ricci_tensor
-
-# Enable float64 for higher precision tensor math
-jax.config.update("jax_enable_x64", True)
 
 
 def test_ricci_minkowski():

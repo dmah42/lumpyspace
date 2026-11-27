@@ -19,9 +19,6 @@ from src.training.loss import (
   physics_loss,
 )
 
-# Enable float64 for high-precision physics checks
-jax.config.update("jax_enable_x64", True)
-
 
 def test_bao_loss_computation():
   """
