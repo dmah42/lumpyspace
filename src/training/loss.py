@@ -161,7 +161,7 @@ class EfeDiagnostics(NamedTuple):
 def get_efe_loss(
   model: MetricNN,
   coords: jnp.ndarray,
-  kappa_rho_0: float,
+  kappa_rho_0: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, EfeDiagnostics]:
   """
   Computes the residual of the Einstein Field Equations for comoving dust,

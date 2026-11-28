@@ -103,6 +103,60 @@ def load_meta(meta_path: str) -> TrainingState:
   )
 
 
+@dataclasses.dataclass
+class FailedStep:
+  """
+  The inputs of a training step whose loss or updated weights were not
+  finite, besides the model, the optimiser state and the data, with the
+  metrics the step returned. key holds the words of the step's PRNG key.
+  """
+
+  step: int
+  learning_rate: float
+  key: list[int]
+  lambdas: dict[str, float]
+  w_penalties: dict[str, float]
+  metrics: dict[str, float]
+
+
+def save_failed_meta(meta_path: str, failed: FailedStep) -> None:
+  """Serializes a failed step to a JSON .meta sidecar file."""
+  with open(meta_path, "w") as meta_f:
+    json.dump(dataclasses.asdict(failed), meta_f, indent=2)
+
+
+def load_failed_meta(meta_path: str) -> FailedStep:
+  """
+  Reads a failed step's JSON .meta sidecar file, requiring every field.
+
+  Raises:
+    FileNotFoundError: If the .meta file does not exist.
+    ValueError: If the JSON is invalid or missing required keys.
+  """
+  if not os.path.exists(meta_path):
+    raise FileNotFoundError(f"No failed step at {meta_path}.")
+
+  try:
+    with open(meta_path) as meta_f:
+      data = json.load(meta_f)
+  except json.JSONDecodeError as e:
+    raise ValueError("Incompatible .meta JSON file") from e
+
+  _require(
+    data,
+    {"step", "learning_rate", "key", "lambdas", "w_penalties", "metrics"},
+    "failed step",
+  )
+  return FailedStep(
+    step=int(data["step"]),
+    learning_rate=float(data["learning_rate"]),
+    key=[int(word) for word in data["key"]],
+    lambdas={k: float(v) for k, v in data["lambdas"].items()},
+    w_penalties={k: float(v) for k, v in data["w_penalties"].items()},
+    metrics={k: float(v) for k, v in data["metrics"].items()},
+  )
+
+
 def load_best(meta_path: str) -> tuple[int | None, float]:
   """
   Returns (step, score) from the best checkpoint's .meta file, or (None, inf)

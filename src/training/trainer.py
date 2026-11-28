@@ -17,9 +17,11 @@ import optax
 from src.core.metric import OBSERVER_COORDS, MetricNN, clip_matter_density
 from src.training.checkpoint import (
   ConstraintStates,
+  FailedStep,
   TrainingState,
   load_best,
   load_meta,
+  save_failed_meta,
   save_meta,
 )
 from src.training.constraints import ConstraintManager
@@ -107,6 +109,9 @@ CHECKPOINT_FIELDS = {
 
 # The CMB constraints, in the order cmb_violations returns them.
 CMB_CONSTRAINTS = (METRIC_EXPAND, METRIC_SHEAR, METRIC_SPATIAL)
+
+# The step's metric saying whether every weight is finite after its update.
+METRIC_WEIGHTS_FINITE = "weights_finite"
 
 CSV_FIELDNAMES = [
   "step",
@@ -206,6 +211,19 @@ def save_checkpoint(
   eqx.tree_serialise_leaves(path, model)
   eqx.tree_serialise_leaves(path + ".opt", opt_state)
   save_meta(path + ".meta", state)
+
+
+def save_failed_checkpoint(
+  path: str,
+  model: eqx.Module,
+  opt_state: optax.OptState,
+  failed: FailedStep,
+) -> None:
+  """Serializes the model and opt_state a failed step took, and its meta."""
+  os.makedirs(os.path.dirname(path), exist_ok=True)
+  eqx.tree_serialise_leaves(path, model)
+  eqx.tree_serialise_leaves(path + ".opt", opt_state)
+  save_failed_meta(path + ".meta", failed)
 
 
 def _training_state(
@@ -308,23 +326,19 @@ def make_optimizer() -> optax.GradientTransformation:
   return optax.inject_hyperparams(optimizer)(learning_rate=0.0)
 
 
-def make_step(
-  optimizer: optax.GradientTransformation, config: TrainingConfig
-) -> Callable[..., StepResult]:
+def make_loss(
+  config: TrainingConfig,
+) -> Callable[..., tuple[jnp.ndarray, dict[str, jnp.ndarray]]]:
   """
-  The jitted training step: one optimizer update of the model on the full
-  loss, with fresh collocation points drawn from the key and the learning
-  rate from step_learning_rate. It takes
-  (model, opt_state, key, learning_rate, *step_data(data), lambdas,
-  w_penalties).
+  The full training loss, with fresh collocation points drawn from the key.
+  It takes (model, key, *step_data(data), lambdas, w_penalties) and returns
+  the loss and the step's metrics. make_step differentiates it with
+  respect to the model.
   """
 
-  @eqx.filter_jit
-  def step(
+  def loss_fn(
     model: MetricNN,
-    opt_state: optax.OptState,
     key: jax.Array,
-    learning_rate: jnp.ndarray,
     ray_z: jnp.ndarray,
     ray_dir: jnp.ndarray,
     ray_index: jnp.ndarray,
@@ -336,7 +350,7 @@ def make_step(
     bao_cov: jnp.ndarray,
     lambdas: dict[str, jnp.ndarray],
     w_penalties: dict[str, jnp.ndarray],
-  ) -> StepResult:
+  ) -> tuple[jnp.ndarray, dict[str, jnp.ndarray]]:
     # Domain bounds follow a = 1/(1+z), t = 5a - 4, so t=1 is z=0 (today)
     # and t=-4 is z~999 (recombination). That is why the CMB constraints sit
     # at the far end. This mapping fixes where each constraint is applied;
@@ -364,114 +378,159 @@ def make_step(
     # The narrow CMB boundary slice for the deep-past priors.
     coords_cmb = sample_cube(k_cmb, N_CMB, T_CMB)
 
-    def loss_fn(model):
-      # Compute matter density and Omega_m today in a single pass to avoid
-      # redundant AD evaluations.
-      kappa_rho_0_today, omega_m_today = model.get_cosmology_today()
+    # Compute matter density and Omega_m today in a single pass to avoid
+    # redundant AD evaluations.
+    kappa_rho_0_today, omega_m_today = model.get_cosmology_today()
 
-      # The metric with its observer scale evaluated once, for the terms
-      # that call it repeatedly, such as the ray tracer's ODE solves.
-      metric = model.fixed_scale()
+    # The metric with its observer scale evaluated once, for the terms
+    # that call it repeatedly, such as the ray tracer's ODE solves.
+    metric = model.fixed_scale()
 
-      # 1. Physics Loss (EFE residuals, field-equation and energy-condition
-      # penalties)
-      v_efe_loss = jax.vmap(
-        lambda c: get_efe_loss(model, c, kappa_rho_0_today[0])
+    # 1. Physics Loss (EFE residuals, field-equation and energy-condition
+    # penalties)
+    v_efe_loss = jax.vmap(
+      lambda c: get_efe_loss(model, c, kappa_rho_0_today[0])
+    )
+    (
+      l_phys_raw_vals,
+      efe_violations,
+      energy_violations,
+      w_4d_vals,
+      efe_diagnostics,
+    ) = v_efe_loss(coords)
+
+    # The 4D Spatial Curriculum weights the EFE residual point-wise; the
+    # field-equation and energy-condition penalties sit outside it.
+    total_phys = physics_loss(
+      l_phys_raw_vals,
+      w_4d_vals,
+      config.w_efe,
+      efe_violations,
+      lambdas[METRIC_EFE],
+      w_penalties[METRIC_EFE],
+      energy_violations,
+      lambdas[METRIC_ENERGY],
+      w_penalties[METRIC_ENERGY],
+    )
+
+    # 1.5 CMB Boundary Penalties (Deep Past). The fractions feed both the
+    # constraints and the selection score.
+    shear_fraction, contraction_fraction, gradient = jax.vmap(
+      lambda c: cmb_fractions(metric, c)
+    )(coords_cmb)
+    cmb_means = {
+      k: jnp.mean(v)
+      for k, v in zip(
+        CMB_CONSTRAINTS,
+        cmb_violations(shear_fraction, contraction_fraction, gradient),
+        strict=True,
       )
-      (
-        l_phys_raw_vals,
-        efe_violations,
-        energy_violations,
-        w_4d_vals,
-        efe_diagnostics,
-      ) = v_efe_loss(coords)
+    }
+    cmb_penalty = sum(
+      augmented_lagrangian_penalty(cmb_means[k], lambdas[k], w_penalties[k])
+      for k in CMB_CONSTRAINTS
+    )
 
-      # The 4D Spatial Curriculum weights the EFE residual point-wise; the
-      # field-equation and energy-condition penalties sit outside it.
-      total_phys = physics_loss(
-        l_phys_raw_vals,
-        w_4d_vals,
-        config.w_efe,
-        efe_violations,
-        lambdas[METRIC_EFE],
-        w_penalties[METRIC_EFE],
-        energy_violations,
-        lambdas[METRIC_ENERGY],
-        w_penalties[METRIC_ENERGY],
-      )
+    # Means for logging and lambda update
+    l_phys = jnp.mean(l_phys_raw_vals)
+    l_efe = jnp.mean(efe_violations)
+    l_energy = jnp.mean(energy_violations)
+    mean_w_spatial = jnp.mean(w_4d_vals)
 
-      # 1.5 CMB Boundary Penalties (Deep Past). The fractions feed both the
-      # constraints and the selection score.
-      shear_fraction, contraction_fraction, gradient = jax.vmap(
-        lambda c: cmb_fractions(metric, c)
-      )(coords_cmb)
-      cmb_means = {
-        k: jnp.mean(v)
-        for k, v in zip(
-          CMB_CONSTRAINTS,
-          cmb_violations(shear_fraction, contraction_fraction, gradient),
-          strict=True,
-        )
-      }
-      cmb_penalty = sum(
-        augmented_lagrangian_penalty(cmb_means[k], lambdas[k], w_penalties[k])
-        for k in CMB_CONSTRAINTS
-      )
+    # 2. Data Loss (Supernova chi-squared)
+    l_sn, l_sn_cover, cover_sq = get_data_loss(
+      metric, ray_z, ray_dir, ray_index, sn_mu, sn_err
+    )
 
-      # Means for logging and lambda update
-      l_phys = jnp.mean(l_phys_raw_vals)
-      l_efe = jnp.mean(efe_violations)
-      l_energy = jnp.mean(energy_violations)
-      mean_w_spatial = jnp.mean(w_4d_vals)
+    # Raw quantities for the selection score. They are returned alongside
+    # the loss and never added to it, so no gradient flows through them.
+    efe_rel_sq, energy_rel_sq = efe_point_ratios(efe_diagnostics)
 
-      # 2. Data Loss (Supernova chi-squared)
-      l_sn, l_sn_cover, cover_sq = get_data_loss(
-        metric, ray_z, ray_dir, ray_index, sn_mu, sn_err
-      )
+    # 3. BAO Loss (3D Chi-squared), traced only when it is weighted.
+    l_bao = (
+      get_bao_loss(metric, bao_z, bao_dm, bao_dh, bao_cov)
+      if config.w_bao > 0.0
+      else jnp.array(0.0)
+    )
 
-      # Raw quantities for the selection score. They are returned alongside
-      # the loss and never added to it, so no gradient flows through them.
-      efe_rel_sq, energy_rel_sq = efe_point_ratios(efe_diagnostics)
+    # Total Loss combines the physics loss (spatially weighted EFE + AL
+    # field equations and energy conditions) with the global data losses
+    # and CMB constraints.
+    total_loss = (
+      total_phys
+      + cmb_penalty
+      + config.w_sn * l_sn
+      + config.w_bao * l_bao
+      + config.w_sn_cover * l_sn_cover
+    )
+    return total_loss, {
+      METRIC_LOSS: total_loss,
+      METRIC_PHYS: l_phys,
+      METRIC_EFE: l_efe,
+      METRIC_ENERGY: l_energy,
+      **cmb_means,
+      METRIC_SN: l_sn,
+      METRIC_BAO: l_bao,
+      METRIC_SN_COVER: l_sn_cover,
+      METRIC_OMEGA_M: omega_m_today[0],
+      METRIC_KAPPA_RHO_0: kappa_rho_0_today[0],
+      METRIC_MEAN_W_SPATIAL: mean_w_spatial,
+      RAW_COVER_SQ: cover_sq,
+      RAW_SHEAR_FRACTION: jnp.mean(shear_fraction),
+      RAW_CONTRACTION_FRACTION: jnp.mean(contraction_fraction),
+      RAW_GRADIENT_SQ: jnp.mean(gradient**2),
+      RAW_EFE_REL_SQ: jnp.mean(efe_rel_sq),
+      RAW_ENERGY_REL_SQ: jnp.mean(energy_rel_sq),
+    }
 
-      # 3. BAO Loss (3D Chi-squared), traced only when it is weighted.
-      l_bao = (
-        get_bao_loss(metric, bao_z, bao_dm, bao_dh, bao_cov)
-        if config.w_bao > 0.0
-        else jnp.array(0.0)
-      )
+  return loss_fn
 
-      # Total Loss combines the physics loss (spatially weighted EFE + AL
-      # field equations and energy conditions) with the global data losses
-      # and CMB constraints.
-      total_loss = (
-        total_phys
-        + cmb_penalty
-        + config.w_sn * l_sn
-        + config.w_bao * l_bao
-        + config.w_sn_cover * l_sn_cover
-      )
-      return total_loss, {
-        METRIC_LOSS: total_loss,
-        METRIC_PHYS: l_phys,
-        METRIC_EFE: l_efe,
-        METRIC_ENERGY: l_energy,
-        **cmb_means,
-        METRIC_SN: l_sn,
-        METRIC_BAO: l_bao,
-        METRIC_SN_COVER: l_sn_cover,
-        METRIC_OMEGA_M: omega_m_today[0],
-        METRIC_KAPPA_RHO_0: kappa_rho_0_today[0],
-        METRIC_MEAN_W_SPATIAL: mean_w_spatial,
-        RAW_COVER_SQ: cover_sq,
-        RAW_SHEAR_FRACTION: jnp.mean(shear_fraction),
-        RAW_CONTRACTION_FRACTION: jnp.mean(contraction_fraction),
-        RAW_GRADIENT_SQ: jnp.mean(gradient**2),
-        RAW_EFE_REL_SQ: jnp.mean(efe_rel_sq),
-        RAW_ENERGY_REL_SQ: jnp.mean(energy_rel_sq),
-      }
 
+def make_step(
+  optimizer: optax.GradientTransformation, config: TrainingConfig
+) -> Callable[..., StepResult]:
+  """
+  The jitted training step: one optimizer update of the model on the full
+  loss (see make_loss), with fresh collocation points drawn from the key and
+  the learning rate from step_learning_rate. It takes
+  (model, opt_state, key, learning_rate, *step_data(data), lambdas,
+  w_penalties). Its metrics include METRIC_WEIGHTS_FINITE, whether every
+  weight is finite after the update.
+  """
+  loss_fn = make_loss(config)
+
+  @eqx.filter_jit
+  def step(
+    model: MetricNN,
+    opt_state: optax.OptState,
+    key: jax.Array,
+    learning_rate: jnp.ndarray,
+    ray_z: jnp.ndarray,
+    ray_dir: jnp.ndarray,
+    ray_index: jnp.ndarray,
+    sn_mu: jnp.ndarray,
+    sn_err: jnp.ndarray,
+    bao_z: jnp.ndarray,
+    bao_dm: jnp.ndarray,
+    bao_dh: jnp.ndarray,
+    bao_cov: jnp.ndarray,
+    lambdas: dict[str, jnp.ndarray],
+    w_penalties: dict[str, jnp.ndarray],
+  ) -> StepResult:
     (loss, metrics), grads = eqx.filter_value_and_grad(loss_fn, has_aux=True)(
-      model
+      model,
+      key,
+      ray_z,
+      ray_dir,
+      ray_index,
+      sn_mu,
+      sn_err,
+      bao_z,
+      bao_dm,
+      bao_dh,
+      bao_cov,
+      lambdas,
+      w_penalties,
     )
 
     opt_state = optax.tree_utils.tree_set(
@@ -485,7 +544,22 @@ def make_step(
     # Projected Gradient Descent: keep the matter density between the baryons
     # and the total matter.
     model = clip_matter_density(model)
-    return model, opt_state, loss, metrics
+
+    # A NaN gradient on a step whose loss is finite shows up here first.
+    weights_finite = jnp.all(
+      jnp.stack(
+        [
+          jnp.all(jnp.isfinite(leaf))
+          for leaf in jax.tree_util.tree_leaves(eqx.filter(model, eqx.is_array))
+        ]
+      )
+    )
+    return (
+      model,
+      opt_state,
+      loss,
+      {**metrics, METRIC_WEIGHTS_FINITE: weights_finite},
+    )
 
   return step
 
@@ -561,11 +635,12 @@ def train_model(
       key, subkey = jax.random.split(key)
 
       lambdas, w_penalties = penalty_arrays(constraints)
-      model, opt_state, _, metrics = step(
+      learning_rate = step_learning_rate(current_step, config)
+      next_model, next_opt_state, _, metrics = step(
         model,
         opt_state,
         subkey,
-        step_learning_rate(current_step, config),
+        learning_rate,
         *inputs,
         lambdas,
         w_penalties,
@@ -574,6 +649,39 @@ def train_model(
       metrics = jax.device_get(metrics)
 
       current_loss = float(metrics[METRIC_LOSS])
+
+      # A step whose loss or updated weights are not finite ends the run. Its
+      # inputs go to the failure checkpoint for scripts/replay_failed_step.py,
+      # and its update reaches neither the model, the constraints, the logs
+      # nor the latest checkpoint.
+      if not (math.isfinite(current_loss) and metrics[METRIC_WEIGHTS_FINITE]):
+        non_finite = sorted(
+          k for k, v in metrics.items() if not math.isfinite(float(v))
+        )
+        print(
+          f"CRITICAL: step {current_step} is not finite: loss {current_loss}, "
+          f"weights finite {bool(metrics[METRIC_WEIGHTS_FINITE])}, "
+          f"non-finite metrics {non_finite}."
+        )
+        if checkpoint_path:
+          failed_path = checkpoint_path.replace(".eqx", "_failed.eqx")
+          save_failed_checkpoint(
+            failed_path,
+            model,
+            opt_state,
+            FailedStep(
+              step=current_step,
+              learning_rate=float(learning_rate),
+              key=[int(word) for word in jax.device_get(subkey)],
+              lambdas={k: float(v) for k, v in lambdas.items()},
+              w_penalties={k: float(v) for k, v in w_penalties.items()},
+              metrics={k: float(v) for k, v in metrics.items()},
+            ),
+          )
+          print(f"The step's inputs are saved at {failed_path}.")
+        break
+
+      model, opt_state = next_model, next_opt_state
       current_sn = float(metrics[METRIC_SN])
       score_terms = selection_terms(
         l_sn=current_sn,
@@ -644,11 +752,6 @@ def train_model(
           f"step {current_step}, loss: {current_loss:.3e} | "
           f"{METRIC_SCORE}: {current_score:.3e}"
         )
-
-      # Early Stopping & Safety Checks
-      if math.isnan(current_loss):
-        print(f"CRITICAL: NaN loss detected at step {current_step}.")
-        break
 
       if current_loss < config.target_loss:
         print(
