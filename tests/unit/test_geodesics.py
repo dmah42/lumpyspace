@@ -2,16 +2,21 @@
 Unit tests for the geodesic equations.
 """
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
+import optimistix as optx
 import pytest
 
 from src.core.kinematics import comoving_four_velocity
 from src.physics.geodesics import (
+  DOMAIN_EDGE_T,
   L_UNIT,
+  _BracketBisection,
   _trace_bundle,
   geodesic_system,
   get_bao_distances,
+  get_luminosity_distance,
   make_null_direction,
   ray_ode_steps,
 )
@@ -205,18 +210,159 @@ def _flat_flrw(coords):
 
 
 def _assert_flrw_luminosity_distance(metric_fn, direction):
-  """dL along the traced ray matches flat FLRW at every saved point."""
-  _, is_finite, z, d_a = _trace_bundle(metric_fn, 2.3, direction, False)
-  dl = jnp.square(1.0 + z) * d_a
-  in_range = is_finite & (z > 0.01) & (z < 2.3)
+  """
+  Each ray stops at its source, reports exactly its target redshift, and
+  gives the flat FLRW dL there.
+  """
+  z_targets = jnp.array([0.05, 0.5, 1.5, 2.3])
+  dl, z_reached = jax.vmap(
+    lambda z: get_luminosity_distance(metric_fn, z, direction)
+  )(z_targets)
 
-  assert int(jnp.sum(in_range)) >= 4
-  expected = z * (1.0 + z) / _HUBBLE
-  assert jnp.allclose(
-    jnp.where(in_range, dl, 1.0),
-    jnp.where(in_range, expected, 1.0),
-    rtol=1e-4,
+  assert jnp.array_equal(z_reached, z_targets)
+  expected = z_targets * (1.0 + z_targets) / _HUBBLE * L_UNIT
+  assert jnp.allclose(dl, expected, rtol=1e-4)
+
+
+class _FlatFlrwModule(eqx.Module):
+  """_flat_flrw with its expansion rate as a differentiable parameter."""
+
+  hubble: jnp.ndarray
+
+  def __call__(self, coords):
+    a = jnp.exp(self.hubble * (coords[0] - 1.0))
+    return jnp.diag(jnp.array([-1.0, a**2, a**2, a**2]))
+
+
+def test_luminosity_distance_gradient_flows_through_the_stop_at_the_source():
+  """
+  In flat FLRW dL = z (1 + z) / H, so d dL / dH = -z (1 + z) / H^2. The ray's
+  stopping point moves with H, and the gradient follows it.
+  """
+  z_target = 0.8
+  direction = jnp.array([0.4, -0.7, 0.6])
+
+  grad = jax.grad(
+    lambda h: get_luminosity_distance(_FlatFlrwModule(h), z_target, direction)[
+      0
+    ]
+  )(jnp.asarray(_HUBBLE))
+
+  expected = -z_target * (1.0 + z_target) / _HUBBLE**2 * L_UNIT
+  assert float(grad) == pytest.approx(expected, rel=1e-3)
+
+
+def test_unreached_source_reports_the_redshift_the_ray_got_to():
+  """
+  Minkowski space has no redshift, so the ray never reaches its source. It
+  stops at the edge of the domain and reports z = 0 with a finite distance.
+  """
+
+  def minkowski(coords):
+    return jnp.diag(jnp.array([-1.0, 1.0, 1.0, 1.0]))
+
+  direction = jnp.array([1.0, 0.0, 0.0])
+  dl, z_reached = get_luminosity_distance(minkowski, 0.5, direction)
+  state, reached, *_ = _trace_bundle(minkowski, 0.5, direction, False)
+
+  assert float(z_reached) == pytest.approx(0.0, abs=1e-6)
+  assert bool(jnp.isfinite(dl))
+  assert not bool(reached)
+  assert float(state[0]) == pytest.approx(DOMAIN_EDGE_T, abs=1e-5)
+
+
+def test_stop_at_the_edge_of_the_domain_has_the_flrw_redshift_and_gradient():
+  """
+  A ray whose source lies beyond the edge of the domain stops at t =
+  DOMAIN_EDGE_T. In flat FLRW, that is z = exp(H (1 - DOMAIN_EDGE_T)) - 1,
+  with dL = z (1 + z) / H, and the stop moves with H so that
+  dz/dH = (1 - DOMAIN_EDGE_T) exp(H (1 - DOMAIN_EDGE_T)).
+  """
+  hubble = 0.1
+  span = 1.0 - DOMAIN_EDGE_T
+  z_edge = float(jnp.exp(hubble * span)) - 1.0
+  direction = jnp.array([0.4, -0.7, 0.6])
+
+  def outputs(h):
+    return get_luminosity_distance(_FlatFlrwModule(h), 5.0, direction)
+
+  dl, z_reached = outputs(jnp.asarray(hubble))
+  dz_dh = jax.grad(lambda h: outputs(h)[1])(jnp.asarray(hubble))
+  ddl_dh = jax.grad(lambda h: outputs(h)[0])(jnp.asarray(hubble))
+
+  assert float(z_reached) == pytest.approx(z_edge, rel=1e-4)
+  assert float(dl) == pytest.approx(
+    z_edge * (1.0 + z_edge) / hubble * L_UNIT, rel=1e-4
   )
+  assert float(dz_dh) == pytest.approx(span * (1.0 + z_edge), rel=1e-3)
+  assert bool(jnp.isfinite(ddl_dh))
+
+
+def test_a_batch_of_rays_stopping_at_the_source_and_at_the_edge():
+  """
+  Under vmap, the stop's root find runs for every ray when any ray's
+  condition changes sign, so a batch mixes rays that stop at their source,
+  rays that stop at the edge of the domain, and their gradients.
+  """
+  hubble = 0.1
+  z_edge = float(jnp.exp(hubble * (1.0 - DOMAIN_EDGE_T))) - 1.0
+  z_targets = jnp.array([0.003, 0.05, 0.5, 2.0, 5.0])
+  directions = jnp.array(
+    [
+      [1.0, 0.0, 0.0],
+      [0.0, -1.0, 0.0],
+      [0.4, -0.7, 0.6],
+      [0.0, 0.0, 1.0],
+      [-0.3, 0.5, 0.8],
+    ]
+  )
+
+  def outputs(h):
+    return jax.vmap(
+      lambda z, d: get_luminosity_distance(_FlatFlrwModule(h), z, d)
+    )(z_targets, directions)
+
+  dl, z_reached = outputs(jnp.asarray(hubble))
+  grads = [
+    jax.grad(lambda h, i=i: jnp.sum(outputs(h)[i]))(jnp.asarray(hubble))
+    for i in (0, 1)
+  ]
+
+  inside = z_targets < z_edge
+  assert jnp.array_equal(z_reached[inside], z_targets[inside])
+  assert jnp.allclose(z_reached[~inside], z_edge, rtol=1e-4)
+  expected_z = jnp.where(inside, z_targets, z_edge)
+  assert jnp.allclose(
+    dl, expected_z * (1.0 + expected_z) / hubble * L_UNIT, rtol=1e-4
+  )
+  assert all(bool(jnp.isfinite(g)) for g in grads)
+
+
+def test_bracket_bisection_closes_on_a_jump():
+  """The bracket closes on a jump in the condition, where |f| never shrinks."""
+  sol = optx.root_find(
+    lambda t, _: jnp.where(t < -0.3, 1.0, -1.0),
+    _BracketBisection(rtol=1e-6, atol=1e-7, flip=False),
+    y0=jnp.asarray(-1.0),
+    options={"lower": jnp.asarray(0.0), "upper": jnp.asarray(-1.0)},
+  )
+
+  assert float(sol.value) == pytest.approx(-0.3, abs=1e-6)
+
+
+def test_bracket_bisection_closes_on_the_end_when_both_ends_read_negative():
+  """
+  A condition within rounding of zero at the end of the step can read
+  negative there. The bracket then closes on the end of the step.
+  """
+  sol = optx.root_find(
+    lambda t, _: -1e-9 + 0.0 * t,
+    _BracketBisection(rtol=1e-6, atol=1e-7, flip=False),
+    y0=jnp.asarray(-1.0),
+    options={"lower": jnp.asarray(0.0), "upper": jnp.asarray(-1.0)},
+  )
+
+  assert float(sol.value) == pytest.approx(-1.0, abs=1e-6)
 
 
 def test_null_direction_is_null_with_unit_frequency():

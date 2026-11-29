@@ -226,6 +226,36 @@ def save_failed_checkpoint(
   save_failed_meta(path + ".meta", failed)
 
 
+def _save_failure(
+  checkpoint_path: str | None,
+  model: eqx.Module,
+  opt_state: optax.OptState,
+  step: int,
+  learning_rate: jnp.ndarray,
+  key: jnp.ndarray,
+  lambdas: dict[str, jnp.ndarray],
+  w_penalties: dict[str, jnp.ndarray],
+  metrics: dict,
+) -> None:
+  """
+  Saves a failed step's inputs and the metrics it returned, if any, to the
+  failure checkpoint beside checkpoint_path.
+  """
+  if not checkpoint_path:
+    return
+  failed_path = checkpoint_path.replace(".eqx", "_failed.eqx")
+  failed = FailedStep(
+    step=step,
+    learning_rate=float(learning_rate),
+    key=[int(word) for word in jax.device_get(key)],
+    lambdas={k: float(v) for k, v in lambdas.items()},
+    w_penalties={k: float(v) for k, v in w_penalties.items()},
+    metrics={k: float(v) for k, v in metrics.items()},
+  )
+  save_failed_checkpoint(failed_path, model, opt_state, failed)
+  print(f"The step's inputs are saved at {failed_path}.")
+
+
 def _training_state(
   step: int,
   l_sn: float,
@@ -636,17 +666,28 @@ def train_model(
 
       lambdas, w_penalties = penalty_arrays(constraints)
       learning_rate = step_learning_rate(current_step, config)
-      next_model, next_opt_state, _, metrics = step(
-        model,
-        opt_state,
-        subkey,
-        learning_rate,
-        *inputs,
-        lambdas,
-        w_penalties,
-      )
-      # One device-to-host transfer for every metric of the step.
-      metrics = jax.device_get(metrics)
+
+      # The step's inputs, for the failure checkpoint.
+      step_inputs = (current_step, learning_rate, subkey, lambdas, w_penalties)
+
+      # A step that raises, such as from a failed ray solve, ends the run
+      # with its inputs in the failure checkpoint, and the error propagates.
+      try:
+        next_model, next_opt_state, _, metrics = step(
+          model,
+          opt_state,
+          subkey,
+          learning_rate,
+          *inputs,
+          lambdas,
+          w_penalties,
+        )
+        # One device-to-host transfer for every metric of the step.
+        metrics = jax.device_get(metrics)
+      except eqx.EquinoxRuntimeError:
+        print(f"CRITICAL: step {current_step} raised.")
+        _save_failure(checkpoint_path, model, opt_state, *step_inputs, {})
+        raise
 
       current_loss = float(metrics[METRIC_LOSS])
 
@@ -663,22 +704,7 @@ def train_model(
           f"weights finite {bool(metrics[METRIC_WEIGHTS_FINITE])}, "
           f"non-finite metrics {non_finite}."
         )
-        if checkpoint_path:
-          failed_path = checkpoint_path.replace(".eqx", "_failed.eqx")
-          save_failed_checkpoint(
-            failed_path,
-            model,
-            opt_state,
-            FailedStep(
-              step=current_step,
-              learning_rate=float(learning_rate),
-              key=[int(word) for word in jax.device_get(subkey)],
-              lambdas={k: float(v) for k, v in lambdas.items()},
-              w_penalties={k: float(v) for k, v in w_penalties.items()},
-              metrics={k: float(v) for k, v in metrics.items()},
-            ),
-          )
-          print(f"The step's inputs are saved at {failed_path}.")
+        _save_failure(checkpoint_path, model, opt_state, *step_inputs, metrics)
         break
 
       model, opt_state = next_model, next_opt_state

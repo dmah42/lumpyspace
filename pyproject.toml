@@ -7,6 +7,7 @@ dependencies = [
   "equinox",
   "optax",
   "diffrax",
+  "optimistix",
   "astropy",
   "numpy",
   "pandas",

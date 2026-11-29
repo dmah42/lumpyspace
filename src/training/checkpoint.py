@@ -106,9 +106,10 @@ def load_meta(meta_path: str) -> TrainingState:
 @dataclasses.dataclass
 class FailedStep:
   """
-  The inputs of a training step whose loss or updated weights were not
-  finite, besides the model, the optimiser state and the data, with the
-  metrics the step returned. key holds the words of the step's PRNG key.
+  The inputs of a training step that raised, or whose loss or updated
+  weights were not finite, besides the model, the optimiser state and the
+  data, with the metrics the step returned: none when it raised. key holds
+  the words of the step's PRNG key.
   """
 
   step: int

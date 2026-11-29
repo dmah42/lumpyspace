@@ -11,6 +11,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
+import optimistix as optx
 
 from src.core.kinematics import (
   comoving_four_velocity,
@@ -33,6 +34,10 @@ RealScalarLike = int | float | jnp.ndarray | np.ndarray
 L_UNIT = 1000.0
 # We integrate null geodesics backwards out to 10,000 Mpc
 L_MAX = -10000.0 / L_UNIT
+# A ray that reaches this coordinate time before its source stops there. It
+# lies past the start of the training domain, t = -4, where the network
+# metric is unconstrained.
+DOMAIN_EDGE_T = -5.0
 
 
 def geodesic_system(
@@ -118,38 +123,54 @@ def get_redshift(
   )
 
 
-def _check_redshift_termination(
-  t: jnp.ndarray, state: jnp.ndarray, args: tuple[Any, ...], **kwargs
+def _stop_condition(
+  t: jnp.ndarray, y: jnp.ndarray, args: tuple[Any, ...], **kwargs
 ) -> jnp.ndarray:
-  metric_fn, _, initial_ray, z_limit, should_log = args
-  # Terminate if state becomes non-finite (NaN or Inf)
-  is_invalid = jnp.logical_not(jnp.all(jnp.isfinite(state)))
+  """
+  The ray's stop condition at affine parameter t and state y,
+    max(z - z_target, DOMAIN_EDGE_T - y^t),
+  negative from the observer until the ray reaches its source, where the
+  redshift reaches z_target, or the edge of the domain, past which the
+  network metric is unconstrained. Its first zero is the stop. Both terms
+  are continuous along the ray, and the slope at the stop is that of the
+  term that reaches zero, which the implicit gradient of the stop divides
+  by. A non-finite state gives 1 - t: positive, since t <= 0, with slope -1.
+  diffrax passes the state by keyword, as y.
+  """
+  metric_fn, _, initial_ray, z_target, should_log = args
+  is_finite = jnp.all(jnp.isfinite(y))
+  # The redshift is evaluated on a finite state, so its gradient is too.
+  ray = jnp.where(is_finite, y[:8], initial_ray)
+  z = get_redshift(metric_fn, initial_ray, ray) - 1.0
+  value = jnp.maximum(z - z_target, DOMAIN_EDGE_T - ray[0])
 
-  # Redshift-based termination
-  z = get_redshift(metric_fn, initial_ray, state[:8]) - 1.0
-  over_z = z > z_limit
-
-  # Domain-based termination
-  # Prevent solver from wandering outside the physical training domain [-4, 1]
-  # where the neural metric is undefined/singular.
-  out_of_bounds = state[0] < -5.0
-
-  # DEBUG: Monitor event triggers for selected ray
   if os.environ.get("LUMPY_DEBUG") == "1":
     jax.lax.cond(
       should_log,
       lambda: jax.debug.print(
-        "Event Check: t={t} z={z} | Invalid={inv} OverZ={oz} Bounds={oob}",
-        t=state[0],
+        "Event Check: l={l} t={t} z={z} | finite={fin}",
+        l=t,
+        t=ray[0],
         z=z,
-        inv=is_invalid,
-        oz=over_z,
-        oob=out_of_bounds,
+        fin=is_finite,
       ),
       lambda: None,
     )
 
-  return jnp.logical_or(jnp.logical_or(is_invalid, over_z), out_of_bounds)
+  return jnp.where(is_finite, value, 1.0 - t)
+
+
+class _BracketBisection(optx.Bisection):
+  """
+  Bisection that stops once the bracket around the root is narrower than
+  atol + rtol |t|, whatever the condition's value there, so the bracket
+  also closes on a jump in the condition.
+  """
+
+  def terminate(self, fn, y, args, options, state, tags):
+    del fn, args, options, tags
+    scale = self.atol + self.rtol * jnp.abs(y)
+    return jnp.abs(state.lower - state.upper) < scale, optx.RESULTS.successful
 
 
 @eqx.filter_jit
@@ -157,9 +178,18 @@ def _integrate_geodesic(
   metric_fn: Callable[[jnp.ndarray], jnp.ndarray],
   initial_state: jnp.ndarray,
   l_max: float,
-  z_limit: jnp.ndarray,
+  z_target: jnp.ndarray,
   should_log: bool = False,
+  saveat: diffrax.SaveAt | None = None,
+  throw: bool = True,
 ) -> diffrax.Solution:
+  """
+  Integrates the ray to where it stops: the source, where the redshift first
+  reaches z_target; the point where it fails or leaves the domain; or l_max.
+  It saves that state alone, unless saveat asks for more (scripts.trace_ray
+  saves every step). With throw=False, a failed solve returns its result
+  code in place of raising, for the scripts that diagnose one.
+  """
   # Pre-calculate Jacobian function once
   jac_fn = jax.jacfwd(metric_fn)
 
@@ -171,21 +201,38 @@ def _integrate_geodesic(
   solver = diffrax.Tsit5()
   stepsize_controller = diffrax.PIDController(rtol=1e-5, atol=1e-6)
 
-  # Termination event to prevent crashing into singularities
-  event = diffrax.Event(_check_redshift_termination)
+  # Bisection keeps the stop inside the step where the condition changed
+  # sign. Its bracket closes to 1e-7 + 1e-6 |l| in affine parameter, a few
+  # float32 ulps, in at most about 27 halvings of a step. diffrax brackets
+  # the root from the step's start, where the condition is negative, to its
+  # end, where it is not, which is flip=False. A condition within rounding of
+  # zero at the end can read negative from the step's interpolant; the
+  # bracket then closes on the end of the step.
+  event = diffrax.Event(
+    _stop_condition,
+    # mypy reads Bisection's class variable norm as a constructor argument.
+    root_finder=_BracketBisection(  # type: ignore[call-arg]
+      rtol=1e-6, atol=1e-7, flip=False
+    ),
+  )
 
+  # The controller picks the first step from the vector field at the
+  # observer. A fixed first step longer than the ray can step past a point
+  # where the ray diverges; the rejected trial's non-finite stages then reach
+  # the gradient, though the solve discards them.
   sol = diffrax.diffeqsolve(
     term,
     solver,
     t0=0.0,
     t1=l_max,
-    dt0=-1.0,
+    dt0=None,
     y0=initial_state,
-    args=(metric_fn, jac_fn, initial_state[:8], z_limit, should_log),
+    args=(metric_fn, jac_fn, initial_state[:8], z_target, should_log),
     stepsize_controller=stepsize_controller,
     event=event,
-    saveat=diffrax.SaveAt(ts=jnp.linspace(0.0, l_max, 50)),
+    saveat=diffrax.SaveAt(t1=True) if saveat is None else saveat,
     max_steps=4096,
+    throw=throw,
   )
   return sol
 
@@ -255,18 +302,15 @@ def area_distance(
   return jnp.sqrt(jnp.sqrt(jnp.maximum(det, 0.0) + 1e-30))
 
 
-def _solve_bundle(
-  metric_fn: Callable[[jnp.ndarray], jnp.ndarray],
-  z_target: float,
-  direction: jnp.ndarray,
-  should_log: bool,
-) -> tuple[jnp.ndarray, jnp.ndarray, diffrax.Solution]:
+def bundle_initial_state(
+  metric_fn: Callable[[jnp.ndarray], jnp.ndarray], direction: jnp.ndarray
+) -> tuple[jnp.ndarray, jnp.ndarray]:
   """
-  Integrates the ray from the observer at t=1.0 (today) towards a sky
-  direction, with the deviation vectors to its neighbours along two
-  orthogonal sky angles.
+  The ray from the observer at t=1.0 (today) towards a sky direction, with
+  the deviation vectors to its neighbours along two orthogonal sky angles.
 
-  Returns (initial_ray, initial_state, solution).
+  Returns (initial_ray, initial_state): the ray's (x^mu, k^mu), and that
+  followed by the deviations, the state _integrate_geodesic takes.
   """
   obs_coords = OBSERVER_COORDS
   g_obs = metric_fn(obs_coords)
@@ -276,19 +320,36 @@ def _solve_bundle(
   # The initial rate of each deviation is the change in k per radian.
   k0, dk1 = jax.jvp(lambda m: make_null_direction(g_obs, m), (n,), (e1,))
   _, dk2 = jax.jvp(lambda m: make_null_direction(g_obs, m), (n,), (e2,))
-  # One constant rescales the whole bundle so that dt/dl = 1 at the observer,
-  # which spreads the saved points over the ray's coordinate time; L_MAX is
-  # measured in it. Redshift and d_A do not depend on the affine scale.
+  # One constant rescales the whole bundle so that dt/dl = 1 at the observer;
+  # L_MAX is measured in it. Redshift and d_A do not depend on the affine
+  # scale.
   affine_scale = 1.0 / k0[0]
   k0, dk1, dk2 = k0 * affine_scale, dk1 * affine_scale, dk2 * affine_scale
   zeros = jnp.zeros(4)
   initial_ray = jnp.concatenate([obs_coords, k0])
   initial_state = jnp.concatenate([initial_ray, zeros, dk1, zeros, dk2])
+  return initial_ray, initial_state
 
-  # Use a safety margin for redshift termination
-  z_limit = jnp.maximum(2.5, z_target + 0.2)
+
+def _solve_bundle(
+  metric_fn: Callable[[jnp.ndarray], jnp.ndarray],
+  z_target: float,
+  direction: jnp.ndarray,
+  should_log: bool,
+) -> tuple[jnp.ndarray, jnp.ndarray, diffrax.Solution]:
+  """
+  Integrates the ray bundle towards a sky direction (see
+  bundle_initial_state) to where it stops (see _integrate_geodesic).
+
+  Returns (initial_ray, initial_state, solution).
+  """
+  initial_ray, initial_state = bundle_initial_state(metric_fn, direction)
   sol = _integrate_geodesic(
-    metric_fn, initial_state, L_MAX, z_limit, should_log=should_log
+    metric_fn,
+    initial_state,
+    L_MAX,
+    jnp.asarray(z_target),
+    should_log=should_log,
   )
   return initial_ray, initial_state, sol
 
@@ -314,29 +375,31 @@ def _trace_bundle(
   should_log: bool,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
   """
-  Traces the ray towards a sky direction (see _solve_bundle).
+  Traces the ray towards a sky direction to where it stops (see
+  _solve_bundle).
 
-  Returns (states, is_finite_state, z, d_A) at the saved affine parameters.
-  Non-finite states are replaced by the initial state, so z and d_A are
-  finite everywhere and meaningful only where is_finite_state holds.
+  Returns (state, reached, z, d_A) there. reached says the ray stopped at the
+  source, where the redshift first reaches z_target: the stop condition's
+  redshift term is the one at zero. Otherwise it stopped at the edge of the
+  domain, where it failed, or at L_MAX, and z is the redshift it got to. A
+  non-finite final state is replaced by the initial state, so z and d_A, and
+  their gradients, stay finite.
   """
   initial_ray, initial_state, sol = _solve_bundle(
     metric_fn, z_target, direction, should_log
   )
 
-  # Prevent JAX backward pass from evaluating 0.0 * Inf = NaN by masking inputs
-  # first.
-  # diffrax types ys as optional (it is None when SaveAt requests nothing);
-  # we always pass SaveAt(ts=...), so this is an invariant, not a fallback.
-  assert sol.ys is not None
-  is_finite_state = jnp.all(jnp.isfinite(sol.ys), axis=-1)
-  safe_ys = jnp.where(is_finite_state[:, None], sol.ys, initial_state)
+  # diffrax types ys and event_mask as optional (None without a SaveAt or an
+  # event); _integrate_geodesic always passes both.
+  assert sol.ys is not None and sol.event_mask is not None
+  final = sol.ys[-1]
+  is_finite = jnp.all(jnp.isfinite(final))
+  state = jnp.where(is_finite, final, initial_state)
 
-  z_vals = jax.vmap(lambda s: get_redshift(metric_fn, initial_ray, s) - 1.0)(
-    safe_ys
-  )
-  d_a_vals = jax.vmap(lambda s: area_distance(metric_fn, s))(safe_ys)
-  return safe_ys, is_finite_state, z_vals, d_a_vals
+  z = get_redshift(metric_fn, initial_ray, state[:8]) - 1.0
+  at_source = z - z_target >= DOMAIN_EDGE_T - state[0]
+  reached = sol.event_mask & is_finite & at_source
+  return state, reached, z, area_distance(metric_fn, state)
 
 
 def get_luminosity_distance(
@@ -353,66 +416,34 @@ def get_luminosity_distance(
   observer's sky. It has no default: every caller must say where it is
   looking.
 
-  The distance is the model's own luminosity distance,
+  The ray stops at the source, the first point where its redshift reaches
+  z_target, and the distance is the model's own luminosity distance there,
   dL = (1 + z)^2 d_A (Etherington reciprocity), with the area distance d_A
   from the focusing and shear of the ray bundle.
 
-  Returns (dL_mpc, z_reached). dL_mpc is only meaningful where
-  z_reached >= z_target - callers MUST check.
+  Returns (dL_mpc, z_reached). A ray that reaches its source reports exactly
+  z_target; the root finder places the stop within its bracket of it. A
+  ray that does not reports the redshift it got to, and dL_mpc is
+  meaningless: callers MUST check z_reached >= z_target.
   """
-  _, is_finite_state, z_vals, d_a_vals = _trace_bundle(
-    metric_fn, z_target, direction, should_log
-  )
-  dl_vals = jnp.square(1.0 + z_vals) * d_a_vals
+  _, reached, z, d_a = _trace_bundle(metric_fn, z_target, direction, should_log)
+  z_reached = jnp.where(reached, z_target, z)
 
-  # z along the ray is NOT monotonic in general - a contracting or lumpy
-  # region produces blueshift segments, and jnp.interp silently returns
-  # garbage on unsorted xp. Take a running maximum so the interpolation
-  # precondition holds.
-  z_masked = jnp.where(is_finite_state, z_vals, -jnp.inf)
-  z_monotonic = jax.lax.cummax(z_masked)
-  # Any leading -inf (shouldn't happen: state 0 is the observer) -> 0.0
-  safe_z_vals = jnp.where(jnp.isfinite(z_monotonic), z_monotonic, 0.0)
-
-  # Reachability is "how far did this ray actually get", i.e. the redshift at
-  # the last finite state - NOT the best it managed anywhere along the path,
-  # which would reward a ray that redshifts briefly then blueshifts back.
-  # Note this must read z_vals, not the cummax above: safe_z_vals[-1] is by
-  # construction the running maximum, which is exactly what we don't want.
-  last_finite = jnp.max(
-    jnp.where(is_finite_state, jnp.arange(len(is_finite_state)), 0)
-  )
-  z_reached = z_vals[last_finite]
-
-  # dL need not be monotonic in a lumpy metric, so invalid tail states carry
-  # the last finite distance.
-  safe_dl_vals = jnp.where(is_finite_state, dl_vals, dl_vals[last_finite])
-
-  # Diagnostics
   if os.environ.get("LUMPY_DEBUG") == "1":
     jax.lax.cond(
       should_log,
       lambda: jax.debug.print(
-        "\n--- dL Diagnostics ---\n"
-        "z_target: {z}\nz_reached: {zr}\n"
-        "finite states: {nf}/{nt}",
+        "\n--- dL Diagnostics ---\nz_target: {z}\nz_reached: {zr}",
         z=z_target,
         zr=z_reached,
-        nf=jnp.sum(is_finite_state),
-        nt=len(is_finite_state),
       ),
       lambda: None,
     )
 
-  # Result via interpolation over the (now monotonic) reachable range.
-  # For z_target > z_reached this clamps, and the value is meaningless - the
-  # caller is responsible for masking on z_reached.
-  result = jnp.interp(z_target, safe_z_vals, safe_dl_vals)
-
-  # Convert back to physical Mpc. Reachability is reported separately rather
-  # than folded into the distance, so the two failure modes (wrong distances
-  # vs. insufficient redshift range) cannot trade off inside one scalar.
-  return result * L_UNIT, z_reached
+  # Reachability is reported separately from the distance, so the two
+  # failure modes (wrong distances vs. insufficient redshift range) cannot
+  # trade off inside one scalar.
+  return jnp.square(1.0 + z) * d_a * L_UNIT, z_reached
 
 
 def get_bao_distances(
@@ -427,28 +458,15 @@ def get_bao_distances(
   """
 
   def shoot_ray(axis_idx):
-    safe_ys, is_finite_state, z_vals, d_a_vals = _trace_bundle(
+    state, reached, z, d_a = _trace_bundle(
       metric_fn, z_target, jnp.eye(3)[axis_idx], should_log
     )
 
-    # 3. Transverse comoving distance D_M = (1 + z) d_A
-    dm_vals = (1.0 + z_vals) * d_a_vals
+    # Transverse comoving distance D_M = (1 + z) d_A at the source.
+    dm_unit = (1.0 + z) * d_a
 
-    safe_z_for_max = jnp.where(is_finite_state, z_vals, -1.0)
-    max_z_found = jnp.max(safe_z_for_max)
-    safe_z_vals = jnp.where(is_finite_state, z_vals, max_z_found)
-
-    safe_dm_for_max = jnp.where(is_finite_state, dm_vals, 0.0)
-    max_dm_found = jnp.max(safe_dm_for_max)
-    safe_dm_vals = jnp.where(is_finite_state, dm_vals, max_dm_found)
-
-    dm_unit = jnp.interp(z_target, safe_z_vals, safe_dm_vals)
-
-    # 4. Find Radial Distance (D_H) at the target point
-    t_vals = safe_ys[:, 0]
-    t_target = jnp.interp(z_target, safe_z_vals, t_vals)
-
-    coords_target = jnp.array([t_target, 0.0, 0.0, 0.0])
+    # Radial distance D_H at the source's time.
+    coords_target = jnp.array([state[0], 0.0, 0.0, 0.0])
     # Directional expansion rate of the comoving matter, per unit proper
     # time.
     kinematics = comoving_kinematics(
@@ -462,9 +480,7 @@ def get_bao_distances(
     )
 
     # Apply penalty if target z was unreachable
-    penalty = jnp.where(
-      max_z_found < z_target, 10 * (z_target - max_z_found), 0.0
-    )
+    penalty = jnp.where(reached, 0.0, 10 * jnp.maximum(0.0, z_target - z))
 
     return dm_unit + penalty, dh_unit + penalty
 
