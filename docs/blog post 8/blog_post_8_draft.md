@@ -254,3 +254,139 @@ story: at 10%, the observer fails its 2% tolerance five times over.
 None of this counts until the field equations hold. If the void survives that,
 the next question is whether this spacetime survives the observations that sank
 void models, computed in this spacetime and not borrowed from a Friedmann one.
+
+<!-- NOTES FOR THE REST OF THE POST. Not prose yet; more to discuss. -->
+
+## Notes: the run ended in a NaN
+
+- The run above ended at step 7401: a non-finite gradient. The failure capture
+  saved the step's inputs, and replaying it found two bugs in the ray tracer,
+  both in place for the whole run.
+- **The first step was too long.** The solver started every ray with a step
+  of 1 in affine parameter. In this geometry some rays reach their source
+  within 0.17, so the first trial steps landed past the point where the ray
+  diverges. The solver rejected them, but their non-finite values still
+  reached the gradient. That was the NaN. The solver now picks its own first
+  step from the ray's equations at the observer.
+- **Short rays were misread.** Distance and reached redshift were read from
+  50 states saved at fixed spacing, 0.2 apart in affine parameter, and
+  interpolated between them. A ray that reached its source inside the first
+  interval had only the observer saved, so it was reported unreached at
+  $z = 0$ after passing its target. Every ray's distance was also an
+  interpolation between saved states, not the distance at its source.
+- **The fix:** each ray now stops exactly at its source redshift, found by
+  root-finding along the ray, or at the edge of the domain if it never gets
+  there.
+- **Effect on the numbers above:** on the step 7401 model, the old tracer gave
+  $\chi^2/N = 0.49$ with a coverage shortfall; the corrected tracer gives
+  $\chi^2/N = 2.74$, with every ray reaching its source. The "settled at
+  0.51" fit and the "some supernovae dropped out" section were artefacts of
+  the tracer. The void, the lapse and the expansion rate came from the same
+  model, so treat them as provisional too.
+- So it wasn't as good a result as it looked. We restarted from scratch with
+  the corrected tracer.
+
+## Notes: the rerun
+
+Same settings, corrected tracer, from scratch. 56,660 steps. Figures are from
+the best checkpoint by selection score, step 32,812, unless stated.
+
+![Loss, residuals and matter density over the rerun](lumpyspace8_rerun_loss.png)
+
+- **Coverage:** from about step 5000 to 48,000 the shortfall was zero most of
+  the time, with brief lapses (one ray short at step 29,960; spikes near
+  33,000, 36,500, 37,500 and 40,000).
+- **Supernova fit at the best step:** $\chi^2/N = 0.47$.
+- **Matter density:** at its ceiling, the observed total matter, from step
+  ~200 to the end, as before.
+- **Field equations:** the mean violation fell steadily: 27 at step 2000, 8.5
+  at 3000, 2.1 at 10,000, 0.8 at 20,000, 0.32 at the best step, 0.04 at the
+  end. The scheduler raised the constraint's weight rarely while it kept
+  improving (2000, 21,000, 23,000, 26,000), then at 33,000, 38,000, 46,000,
+  48,000 and 52,000, to 9,766 by the end.
+- **After ~48,000 the fit gave way:** $\chi^2/N$ rose from 0.58 to 1.64 by
+  the end, rays started falling short of their sources again, and the CMB
+  shear and homogeneity violations rose 4–7×. The field-equation violation
+  kept falling, to 4% of the local density, four times the 1% target.
+
+![Expansion rates, scale factors and shear along the observer's line](lumpyspace8_rerun_hubble_shear.png)
+
+![Expansion rate and lapse against distance from the observer, today](lumpyspace8_rerun_radial.png)
+
+- **No local void.** Median $H/H_0$ is 1.05 at 0.04 Gpc ($z = 0.01$), 1.06 at
+  0.12 Gpc and 1.08 at 0.42 Gpc ($z = 0.1$): flat to rising gently outward.
+- **The lapse is flat:** median $\ln(N/N_{obs})$ within $10^{-4}$ of zero out
+  to $z = 0.03$, and $-1.3 \times 10^{-3}$ at $z = 0.1$. The redshift comes
+  from expansion.
+- **$H$ at the observer** is about 1.05 $H_0$, roughly 74 km s⁻¹ Mpc⁻¹: what
+  the low-redshift supernovae require of any model that fits them.
+- **The early universe stands nearly still.** $H$ is about 0.004 in code
+  units before $t = -2$, and climbs to about $H_0$ only after $t \approx -1$.
+  The mean scale factor along the observer's line goes from 0.70 at $t = -4$
+  to 1 today.
+- **Strongly anisotropic.** $a_y/a_z = 1.34$ today. Shear along the
+  observer's line is near zero before $t = -1.5$, peaks at $\sigma^2 = 0.011$
+  at $t = 0$, and falls back to near zero today.
+
+![Maps today](lumpyspace8_rerun_maps_t1.png)
+
+![Maps at t = 0](lumpyspace8_rerun_maps_t0.png)
+
+![Maps at the CMB boundary, t = −4](lumpyspace8_rerun_maps_t-4.png)
+
+- **A Gpc-scale gradient in place of the void.** Today $H/H_0$ runs from about
+  0.2–0.4 on the $+x$ side of the box to 1.5–1.95 towards $(-x, +z)$, with the
+  observer near 1. The lapse runs across the box the same way, lowest where
+  $H$ is highest. The supernovae see this as direction dependence: the
+  10th–90th percentile band in the radial plot opens to about 0.5–2 $H_0$ by
+  0.6 Gpc.
+- **Shear is large late.** At $t = 0$, $\sigma^2$ reaches 0.025 on the $-x$
+  side, where $H$ is 1.1–1.3 $H_0$ ($H^2 \approx 0.07$–0.09 in code units):
+  $\sigma/H \approx 0.5$–0.6. Today it's in blobs of 0.002–0.005, roughly
+  $\sigma/H \approx 0.2$–0.5 (read off the maps by eye). At $t = -4$ it's
+  below $10^{-7}$, as the CMB constraints require. Nothing in the loss limits
+  shear between the CMB slice and today, except through the field equations.
+- **Late shear needs inhomogeneity.** For homogeneous anisotropic dust
+  (Bianchi I), shear decays as $a^{-3}$. Shear that grows late is sourced by
+  the tidal field of inhomogeneities, the electric part of the Weyl tensor.
+- **Spatial weight $W$ is deeply negative around the observer** (−4.9, against
+  −0.5 to −1.5 at the box edges). $W$ settles at $\frac{1}{2}\ln$ of the local
+  field-equation residual, so this says the field equations hold about
+  1000–7000 times better (in squared residual) near the observer than at the
+  edges. The Ricci scalar agrees: dust needs $R = \kappa\rho \approx 0.06$
+  today; the centre is near that, the corners reach 1.4–1.9.
+
+## Notes: where the field equations fail (step 29,960)
+
+Binned by coordinate time, with the residual split into components:
+
+- **Late times dominate.** Mean violation 0.12–0.23 for $t < -1$, rising to
+  0.86 at $t \approx 0.4$ and 1.7 at $t \approx 0.9$.
+- **Late: the expansion outruns the matter.** Friedmann's equation for dust
+  needs $3H^2/\kappa\rho = 1$; near today the median is 2.6. With the density
+  at its ceiling, the expansion the supernovae need has nothing in the matter
+  to drive it. About 40% of the squared residual there is the energy (00)
+  component and about 35% the time-space (momentum) components.
+- **Early: the matter has no expansion.** $3H^2/\kappa\rho \approx 0$ for
+  $t < -2$, a smaller residual (about 0.2) because the miss is in one
+  component of sixteen.
+- **Between 25,910 and 29,960** the violation fell 14–24% in every bin from
+  $t = -1.25$ on, while the late-time median $3H^2/\kappa\rho$ stayed at 2.5–2.6: the
+  energy equation was being balanced by other terms (spatial curvature or
+  shear, by GR's energy constraint), not by slower expansion. Not yet
+  measured which.
+
+## Notes: open questions
+
+- **Loss and score both climb from ~32,000** while the field-equation and
+  energy violations fall, and $\chi^2/N$ rises only slowly until ~48,000.
+  The loss uses multipliers and weights that rise during the run, so loss
+  values at different steps aren't directly comparable. The selection score
+  is dominated (~98%) by the CMB shear term. To check: how the score weighs
+  the terms against each other.
+- **What redshift does the $t = -4$ slice have in this spacetime?** The CMB
+  constraints are imposed there as if it were last scattering. With $H \approx
+  0$ before $t \approx -1.5$, it may sit at a modest redshift. Not measured.
+- **How much of the late expansion does shear carry, how much negative
+  spatial curvature, and how much is unbalanced residual?** Needs GR's energy
+  constraint split into its terms.
