@@ -223,7 +223,7 @@ def get_data_loss(
   ray_index: jnp.ndarray,
   target_mu: jnp.ndarray,
   mu_err: jnp.ndarray,
-) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+) -> tuple[jnp.ndarray, jnp.ndarray]:
   """
   Data loss against Supernova distance modulus.
   dL is computed via the geodesic ray-tracer along each source's own sky
@@ -233,15 +233,13 @@ def get_data_loss(
   data.unique_rays): supernova i uses ray ray_index[i], and target_mu and
   mu_err are per supernova.
 
-  Returns (l_sn, l_sn_cover, cover_sq):
+  Returns (l_sn, l_sn_cover):
     l_sn:       weighted chi-squared. Unreachable supernovae contribute zero
                 to the numerator but STILL COUNT in the denominator, so the
                 model cannot shed a badly-fit source by making it
                 unreachable.
     l_sn_cover: mean redshift shortfall over all supernovae. A hinge, so it
                 is exactly zero once every ray reaches its source.
-    cover_sq:   mean squared shortfall, for the selection score. Plays no part
-                in the loss.
 
   The fit and the coverage are separate terms, so a wrong distance and an
   unreached redshift cannot trade off inside one scalar.
@@ -269,9 +267,8 @@ def get_data_loss(
   l_sn = jnp.sum(jnp.where(reached, chi2, 0.0)) / len(redshifts)
   shortfall = jnp.maximum(0.0, redshifts - z_reached)
   l_sn_cover = jnp.mean(shortfall)
-  cover_sq = jnp.mean(jnp.square(shortfall))
 
-  return l_sn, l_sn_cover, cover_sq
+  return l_sn, l_sn_cover
 
 
 def get_bao_loss(

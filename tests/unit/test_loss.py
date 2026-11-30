@@ -134,7 +134,7 @@ def test_data_loss_computation():
   # distances must not depend on which way the ray is fired.
   directions = jnp.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
 
-  loss, cover, cover_sq = get_data_loss(
+  loss, cover = get_data_loss(
     flrw_metric, z_vals, directions, jnp.arange(2), target_mu, mu_err
   )
 
@@ -147,7 +147,6 @@ def test_data_loss_computation():
   # This expanding FLRW metric should actually reach both targets, so the
   # coverage hinge must be exactly zero and the fit term strictly positive.
   assert cover == 0.0, f"Expected full coverage, got shortfall {cover}"
-  assert cover_sq == 0.0, f"Expected full coverage, got {cover_sq}"
   assert loss > 0.0, "Data loss should be strictly positive."
 
 

@@ -71,12 +71,12 @@ from src.training.scheduler import (
 from src.training.selection import (
   METRIC_SCORE,
   RAW_CONTRACTION_FRACTION,
-  RAW_COVER_SQ,
   RAW_EFE_REL_SQ,
   RAW_ENERGY_REL_SQ,
   RAW_GRADIENT_SQ,
   RAW_SHEAR_FRACTION,
   efe_point_ratios,
+  passes_data_gate,
   selection_score,
   selection_terms,
 )
@@ -112,6 +112,15 @@ CMB_CONSTRAINTS = (METRIC_EXPAND, METRIC_SHEAR, METRIC_SPATIAL)
 
 # The step's metric saying whether every weight is finite after its update.
 METRIC_WEIGHTS_FINITE = "weights_finite"
+
+# Steps between logged steps. A logged step writes its metrics and selection
+# score to the training log and the latest checkpoint, and is a candidate for
+# the best checkpoint.
+LOG_INTERVAL = 10
+
+# The selection score's points are drawn once, from this seed, so the scores
+# of different steps differ only through the model.
+SCORE_POINTS_SEED = 0
 
 CSV_FIELDNAMES = [
   "step",
@@ -178,8 +187,6 @@ class TrainingConfig:
   w_sn_cover: float
   # Steps between the adaptive penalty checks.
   adaptive_check_interval: int
-  # The opening steps, kept out of best-checkpoint selection.
-  best_warmup_steps: int
 
 
 @contextmanager
@@ -324,6 +331,68 @@ def step_learning_rate(step: int, config: TrainingConfig) -> jnp.ndarray:
   )
 
 
+def collocation_points(key: jax.Array) -> tuple[jnp.ndarray, jnp.ndarray]:
+  """
+  The field-equation and energy-condition points, and the CMB boundary
+  slice, drawn from key.
+
+  Domain bounds follow a = 1/(1+z), t = 5a - 4, so t=1 is z=0 (today) and
+  t=-4 is z~999 (recombination). That is why the CMB constraints sit at the
+  far end. This mapping fixes where each constraint is applied; the network
+  learns the metric freely within it.
+  """
+  k_active, k_inactive, k_observer, k_cmb = jax.random.split(key, 4)
+
+  # Field-equation and energy-condition points: the box in two time tiers,
+  # and a tier around the observer at late times (see sampling.py). The
+  # physics terms average over all of them together.
+  coords = jnp.concatenate(
+    [
+      sample_cube(k_active, N_ACTIVE, T_ACTIVE),
+      sample_cube(k_inactive, N_INACTIVE, T_INACTIVE),
+      sample_ball(
+        k_observer,
+        N_OBSERVER,
+        T_OBSERVER,
+        OBSERVER_COORDS[1:],
+        OBSERVER_RADIUS,
+      ),
+    ],
+    axis=0,
+  )
+
+  # The narrow CMB boundary slice for the deep-past priors.
+  coords_cmb = sample_cube(k_cmb, N_CMB, T_CMB)
+  return coords, coords_cmb
+
+
+@eqx.filter_jit
+def score_quantities(
+  model: MetricNN, coords: jnp.ndarray, coords_cmb: jnp.ndarray
+) -> dict[str, jnp.ndarray]:
+  """
+  The selection score's raw means: the field-equation and energy-condition
+  ratios (see selection.efe_point_ratios) over coords, and the CMB fractions
+  (see loss.cmb_fractions) over coords_cmb.
+  """
+  kappa_rho_0 = model.get_cosmology_today()[0][0]
+  diagnostics = jax.vmap(lambda c: get_efe_loss(model, c, kappa_rho_0)[4])(
+    coords
+  )
+  efe_rel_sq, energy_rel_sq = efe_point_ratios(diagnostics)
+  metric = model.fixed_scale()
+  shear, contraction, gradient = jax.vmap(lambda c: cmb_fractions(metric, c))(
+    coords_cmb
+  )
+  return {
+    RAW_SHEAR_FRACTION: jnp.mean(shear),
+    RAW_CONTRACTION_FRACTION: jnp.mean(contraction),
+    RAW_GRADIENT_SQ: jnp.mean(gradient**2),
+    RAW_EFE_REL_SQ: jnp.mean(efe_rel_sq),
+    RAW_ENERGY_REL_SQ: jnp.mean(energy_rel_sq),
+  }
+
+
 def make_optimizer() -> optax.GradientTransformation:
   """
   Adam, at the learning rate the step sets in its state (see make_step), so
@@ -381,32 +450,7 @@ def make_loss(
     lambdas: dict[str, jnp.ndarray],
     w_penalties: dict[str, jnp.ndarray],
   ) -> tuple[jnp.ndarray, dict[str, jnp.ndarray]]:
-    # Domain bounds follow a = 1/(1+z), t = 5a - 4, so t=1 is z=0 (today)
-    # and t=-4 is z~999 (recombination). That is why the CMB constraints sit
-    # at the far end. This mapping fixes where each constraint is applied;
-    # the network learns the metric freely within it.
-    k_active, k_inactive, k_observer, k_cmb = jax.random.split(key, 4)
-
-    # Field-equation and energy-condition points: the box in two time tiers,
-    # and a tier around the observer at late times (see sampling.py). The
-    # physics terms average over all of them together.
-    coords = jnp.concatenate(
-      [
-        sample_cube(k_active, N_ACTIVE, T_ACTIVE),
-        sample_cube(k_inactive, N_INACTIVE, T_INACTIVE),
-        sample_ball(
-          k_observer,
-          N_OBSERVER,
-          T_OBSERVER,
-          OBSERVER_COORDS[1:],
-          OBSERVER_RADIUS,
-        ),
-      ],
-      axis=0,
-    )
-
-    # The narrow CMB boundary slice for the deep-past priors.
-    coords_cmb = sample_cube(k_cmb, N_CMB, T_CMB)
+    coords, coords_cmb = collocation_points(key)
 
     # Compute matter density and Omega_m today in a single pass to avoid
     # redundant AD evaluations.
@@ -426,7 +470,7 @@ def make_loss(
       efe_violations,
       energy_violations,
       w_4d_vals,
-      efe_diagnostics,
+      _,
     ) = v_efe_loss(coords)
 
     # The 4D Spatial Curriculum weights the EFE residual point-wise; the
@@ -443,8 +487,7 @@ def make_loss(
       w_penalties[METRIC_ENERGY],
     )
 
-    # 1.5 CMB Boundary Penalties (Deep Past). The fractions feed both the
-    # constraints and the selection score.
+    # 1.5 CMB Boundary Penalties (Deep Past).
     shear_fraction, contraction_fraction, gradient = jax.vmap(
       lambda c: cmb_fractions(metric, c)
     )(coords_cmb)
@@ -468,13 +511,9 @@ def make_loss(
     mean_w_spatial = jnp.mean(w_4d_vals)
 
     # 2. Data Loss (Supernova chi-squared)
-    l_sn, l_sn_cover, cover_sq = get_data_loss(
+    l_sn, l_sn_cover = get_data_loss(
       metric, ray_z, ray_dir, ray_index, sn_mu, sn_err
     )
-
-    # Raw quantities for the selection score. They are returned alongside
-    # the loss and never added to it, so no gradient flows through them.
-    efe_rel_sq, energy_rel_sq = efe_point_ratios(efe_diagnostics)
 
     # 3. BAO Loss (3D Chi-squared), traced only when it is weighted.
     l_bao = (
@@ -505,12 +544,6 @@ def make_loss(
       METRIC_OMEGA_M: omega_m_today[0],
       METRIC_KAPPA_RHO_0: kappa_rho_0_today[0],
       METRIC_MEAN_W_SPATIAL: mean_w_spatial,
-      RAW_COVER_SQ: cover_sq,
-      RAW_SHEAR_FRACTION: jnp.mean(shear_fraction),
-      RAW_CONTRACTION_FRACTION: jnp.mean(contraction_fraction),
-      RAW_GRADIENT_SQ: jnp.mean(gradient**2),
-      RAW_EFE_REL_SQ: jnp.mean(efe_rel_sq),
-      RAW_ENERGY_REL_SQ: jnp.mean(energy_rel_sq),
     }
 
   return loss_fn
@@ -612,6 +645,10 @@ def train_model(
   opt_state = optimizer.init(eqx.filter(model, eqx.is_array))
   inputs = step_data(data)
   step = make_step(optimizer, config)
+  score_points = collocation_points(jax.random.PRNGKey(SCORE_POINTS_SEED))
+  # The supernova count, for the data gate: the ray index has one entry per
+  # supernova.
+  n_supernovae = len(inputs[2])
 
   # Training State for early stopping
   best_step: int | None = None
@@ -707,18 +744,55 @@ def train_model(
         _save_failure(checkpoint_path, model, opt_state, *step_inputs, metrics)
         break
 
-      model, opt_state = next_model, next_opt_state
       current_sn = float(metrics[METRIC_SN])
-      score_terms = selection_terms(
-        l_sn=current_sn,
-        cover_sq=float(metrics[RAW_COVER_SQ]),
-        shear_fraction=float(metrics[RAW_SHEAR_FRACTION]),
-        contraction_fraction=float(metrics[RAW_CONTRACTION_FRACTION]),
-        gradient_sq=float(metrics[RAW_GRADIENT_SQ]),
-        efe_rel_sq=float(metrics[RAW_EFE_REL_SQ]),
-        energy_rel_sq=float(metrics[RAW_ENERGY_REL_SQ]),
-      )
-      current_score = selection_score(score_terms)
+      logged = i % LOG_INTERVAL == 0
+
+      # A logged step scores the weights the step was evaluated on, before
+      # its update, on the fixed score points. The step's supernova fit and
+      # coverage are those weights' too, and the best checkpoint holds them.
+      if logged:
+        quantities = jax.device_get(score_quantities(model, *score_points))
+        score_terms = selection_terms(
+          shear_fraction=float(quantities[RAW_SHEAR_FRACTION]),
+          contraction_fraction=float(quantities[RAW_CONTRACTION_FRACTION]),
+          gradient_sq=float(quantities[RAW_GRADIENT_SQ]),
+          efe_rel_sq=float(quantities[RAW_EFE_REL_SQ]),
+          energy_rel_sq=float(quantities[RAW_ENERGY_REL_SQ]),
+        )
+        current_score = selection_score(score_terms)
+
+        # The best checkpoint is the lowest selection score among the steps
+        # that fit the supernovae (see selection.py). Until a step does,
+        # there is no best checkpoint.
+        fits = passes_data_gate(
+          current_sn, float(metrics[METRIC_SN_COVER]), n_supernovae
+        )
+        if fits and current_score < best_score:
+          best_score = current_score
+          best_step = current_step
+          if checkpoint_path:
+            breakdown = ", ".join(
+              f"{k} {v:.2e}" for k, v in score_terms.items()
+            )
+            print(
+              f"Saving best model at step {current_step}: "
+              f"score {current_score:.3e}, chi^2/N {current_sn:.3f}\n"
+              f"  ({breakdown})"
+            )
+            save_checkpoint(
+              checkpoint_path,
+              model,
+              opt_state,
+              _training_state(
+                current_step,
+                current_sn,
+                current_score,
+                score_terms,
+                constraints,
+              ),
+            )
+
+      model, opt_state = next_model, next_opt_state
 
       # Update Constraints
       for k in CONSTRAINT_METRICS:
@@ -745,7 +819,7 @@ def train_model(
             p_file.flush()
 
       # Logging & Telemetry
-      if writer_context and i % 10 == 0:
+      if writer_context and logged:
         log_writer, log_file = writer_context
         row: dict[str, int | str] = {
           "step": current_step,
@@ -773,7 +847,7 @@ def train_model(
             ),
           )
 
-      if i % 100 == 0:
+      if i % (10 * LOG_INTERVAL) == 0:
         print(
           f"step {current_step}, loss: {current_loss:.3e} | "
           f"{METRIC_SCORE}: {current_score:.3e}"
@@ -785,35 +859,5 @@ def train_model(
           f"Final loss: {current_loss:.6e}"
         )
         break
-
-      # The best checkpoint is the step with the lowest selection score (see
-      # selection.py). Near-Minkowski geometry scores zero on every physics
-      # term and is held back only by supernova coverage, so
-      # best_warmup_steps keeps the opening steps, before the geometry carries
-      # structure, out of selection.
-      if (
-        current_step >= config.best_warmup_steps and current_score < best_score
-      ):
-        best_score = current_score
-        best_step = current_step
-        if checkpoint_path:
-          breakdown = ", ".join(f"{k} {v:.2e}" for k, v in score_terms.items())
-          print(
-            f"Saving best model at step {current_step}: "
-            f"score {current_score:.3e}\n"
-            f"  ({breakdown})"
-          )
-          save_checkpoint(
-            checkpoint_path,
-            model,
-            opt_state,
-            _training_state(
-              current_step,
-              current_sn,
-              current_score,
-              score_terms,
-              constraints,
-            ),
-          )
 
   return model

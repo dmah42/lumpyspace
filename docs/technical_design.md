@@ -496,7 +496,7 @@ for shear.
     genuine Pantheon+ fit while `l_sn_cover` stays at zero, and $\Omega_m$ is
     reported by the fit rather than clipped.
 
-- **Task 4.9: Accuracy-Normalised Best-Checkpoint Selection [COMPLETED]**
+- **Task 4.9: Accuracy-Normalised Best-Checkpoint Selection [SUPERSEDED by Task 4.23]**
   - **Scope:** selection only. The training loss, its weights and the
     Augmented Lagrangian are unchanged. This task decides which step is saved
     as the best checkpoint, and therefore when the cycle-based stop rule
@@ -1342,7 +1342,7 @@ for shear.
   - **Success Criterion:** along the rays, $R_{\mu\nu} u^\mu u^\nu \ge 0$
     and the EFE residual matches its level elsewhere in the box.
 
-- **Task 4.19: Selection Score Noise [FUTURE]**
+- **Task 4.19: Selection Score Noise [SUPERSEDED by Task 4.23]**
   - **Problem:** $S$ swings by two orders of magnitude between logged
     steps. The shear and contraction ratios divide by $H^2$, so the few CMB
     points where $H$ is near zero dominate the mean, and the 50 points are
@@ -1415,6 +1415,53 @@ for shear.
     (Task 4.21) with FLRW, so it follows every task that changes the fit.
   - **Success Criterion:** Final determination of whether the data statistically
     justifies a "lumpy" universe over a smooth one.
+
+- **Task 4.23: Data-Gated Best-Checkpoint Selection [COMPLETED]**
+  - **Scope:** selection only. The training loss, its weights and the
+    Augmented Lagrangian are unchanged.
+  - **Problem:** the sum of accuracy-normalised terms (Task 4.9) is decided
+    by whichever term sits furthest outside its accuracy. With the CMB
+    boundary at $\sigma/H \sim 10^{-2}$, the shear term is $\sim 10^6$, about
+    98% of $S$, and swings by $\pm 10^6$ between steps from the per-step
+    redraw of the CMB points. A threefold fall in the field-equation term
+    and any change in the supernova fit, whose term stays below 2, are
+    invisible to it. The supernova fit enters only as $\chi^2/N$, so a fit
+    that worsens from 0.47 to 1.64, 19 standard deviations of $\chi^2/N$ for
+    1701 supernovae, adds about 1.
+  - **Selection:**
+    - **Gate:** a step qualifies only if every supernova ray reaches its
+      source (`l_sn_cover` = 0) and $\chi^2/N \le 1 + 3\sqrt{2/N}$, the
+      spread of $\chi^2/N$ for a model that fits its $N$ supernovae. A step
+      that does not qualify is never saved as best; until one qualifies,
+      there is no best checkpoint. The near-Minkowski opening steps reach no
+      supernova, so the gate excludes them and `best_warmup_steps` is
+      removed.
+    - **Rank:** among qualifying steps, the lowest
+      $S = \sum_k \log(1 + r_k)$ over the field-equation, energy-condition,
+      CMB shear, CMB expansion and homogeneity terms, each $r_k$ in units of
+      its accuracy as in Task 4.9, with weight 1 each, as the loss has one
+      Augmented Lagrangian penalty per constraint. The log counts the same
+      relative change in any term equally: halving a term moves $S$ by
+      $\ln 2$ wherever it sits outside its accuracy, and a term within its
+      accuracy adds about $r_k$.
+    - **Fixed points:** $S$ is evaluated on one set of collocation points,
+      drawn once with the training step's sampling from a fixed seed, so
+      scores at different steps differ only through the model.
+  - **Implementation:**
+    - Every logged step (every 10) evaluates $S$ on the weights the step
+      was evaluated on, before its update, so the step's $\chi^2/N$, its
+      coverage and $S$ all describe the weights the best checkpoint holds.
+    - $S$ is the CSV's score column and is stored with its terms in each
+      checkpoint's `.meta`. The supernova terms leave the score; `l_sn`
+      stays in the `.meta`.
+  - **Tests:** the terms in accuracy units; $S$ as the sum of
+    $\log(1 + r_k)$; halving any far-out term counts the same; a doubling of
+    a large term loses to a tenfold fall in a small one; the gate at, above
+    and below its bound and on any unreached supernova; no best checkpoint
+    before a step qualifies; the best checkpoint holds the weights it was
+    scored on.
+  - **Success Criterion:** the best checkpoint fits the supernovae within
+    their statistics and, among those that do, has the best physics.
 
 ---
 

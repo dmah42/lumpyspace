@@ -32,7 +32,6 @@ PRODUCTION = TrainingConfig(
   # convergence, unlike a weight on a term with a nonzero floor.
   w_sn_cover=2000.0,
   adaptive_check_interval=1000,
-  best_warmup_steps=1000,
 )
 
 

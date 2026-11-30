@@ -4,11 +4,15 @@ Integration test for the training loop using mock data.
 
 import csv
 import dataclasses
+import os
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 
 from src.core.metric import MetricNN
+from src.training import trainer
+from src.training.checkpoint import load_meta
 from src.training.data import load_mock_data
 from src.training.run import PRODUCTION
 from src.training.trainer import train_model
@@ -122,3 +126,58 @@ def test_resume_logs_each_step_once(tmp_path) -> None:
   with open(log_path) as f:
     steps = [int(row["step"]) for row in csv.DictReader(f)]
   assert steps == [0, 10, 11, 21]
+
+
+def _train_one_step(tmp_path, model: MetricNN, key: jax.Array) -> MetricNN:
+  """One step of production training on the mock data, checkpointing to
+  tmp_path/pinn.eqx."""
+  return train_model(
+    model,
+    _mock_training_data(),
+    key,
+    dataclasses.replace(PRODUCTION, max_steps=1),
+    log_path=None,
+    penalty_log_path=None,
+    checkpoint_path=str(tmp_path / "pinn.eqx"),
+    resume=False,
+  )
+
+
+def test_no_best_checkpoint_before_a_step_fits_the_data(
+  tmp_path, monkeypatch
+) -> None:
+  model_key, train_key = jax.random.split(jax.random.PRNGKey(3))
+  monkeypatch.setattr(trainer, "passes_data_gate", lambda *_: False)
+
+  _train_one_step(tmp_path, MetricNN(model_key), train_key)
+
+  assert not os.path.exists(tmp_path / "pinn.eqx")
+
+
+def test_best_checkpoint_holds_the_weights_it_was_scored_on(
+  tmp_path, monkeypatch
+) -> None:
+  """
+  Step 0 passes the gate, so its weights become the best checkpoint: the
+  weights the step evaluated, before its update.
+  """
+  model_key, train_key = jax.random.split(jax.random.PRNGKey(3))
+  monkeypatch.setattr(trainer, "passes_data_gate", lambda *_: True)
+  start = MetricNN(model_key)
+
+  updated = _train_one_step(tmp_path, start, train_key)
+
+  path = str(tmp_path / "pinn.eqx")
+  best = eqx.tree_deserialise_leaves(path, MetricNN(jax.random.PRNGKey(0)))
+
+  def same(a: MetricNN, b: MetricNN) -> bool:
+    pairs = zip(
+      jax.tree_util.tree_leaves(eqx.filter(a, eqx.is_array)),
+      jax.tree_util.tree_leaves(eqx.filter(b, eqx.is_array)),
+      strict=True,
+    )
+    return all(bool(jnp.array_equal(x, y)) for x, y in pairs)
+
+  assert same(best, start)
+  assert not same(best, updated)
+  assert load_meta(path + ".meta").step == 0
