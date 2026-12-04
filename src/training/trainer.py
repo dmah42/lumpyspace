@@ -87,11 +87,11 @@ from src.training.selection import (
 # sum of curvature hinges (see energy_condition_violation), is unbounded, and
 # is of order 1 early in training, while the supernova term shapes the
 # geometry fastest. The field-equation violation, the residual over the local
-# matter term, is of order EFE_START_SCALE early in training, so its weight
-# starts where that violation costs about 50.
-EFE_START_SCALE = 100.0
+# matter term, is of order 10 by step 500. At EFE_START_W it costs about 5
+# there, a tenth of the supernova term, so the supernova fit forms first.
+EFE_START_W = 0.1
 START_WEIGHTS = {
-  METRIC_EFE: 100.0 / EFE_START_SCALE**2,
+  METRIC_EFE: EFE_START_W,
   METRIC_ENERGY: 100.0,
   METRIC_EXPAND: START_W,
   METRIC_SHEAR: START_W,

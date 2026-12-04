@@ -230,15 +230,15 @@ loss.
 $\Lambda$CDM model. This serves as our "Control Group" to ensure the tensor
 engine and loss functions are bug-free.
 
-- **Task 1.1: Environment & Project Scaffolding**
+- **Task 1.1: Environment & Project Scaffolding [COMPLETED]**
   - Initialize `pyproject.toml` with the JAX/Equinox stack.
   - Set up the directory structure as defined in Section 3.2.
-- **Task 1.2: Mock Data Generation**
+- **Task 1.2: Mock Data Generation [COMPLETED]**
   - Create a script `scripts/generate_mock_flrw.py` to produce a "Perfect FLRW"
     universe.
   - Generate a dataset of $d_L(z)$ values for $z \in [0, 2]$ using standard
     $\Lambda$CDM parameters ($\Omega_m=0.3, \Omega_\Lambda=0.7, H_0=70$).
-- **Task 1.3: Training the Control Model**
+- **Task 1.3: Training the Control Model [COMPLETED]**
   - Initialize the 4D Metric PINN but enforce **Isotropy Constraints**
     ($g_{xx} = g_{yy} = g_{zz}$ and all off-diagonals = 0).
   - Physics Loss: Include a non-zero $\Lambda$ term to match the mock data:
@@ -258,13 +258,13 @@ engine and loss functions are bug-free.
 **Goal:** Construct a robust library to compute $G_{\mu\nu}$ from any network
 $g_{\mu\nu}(t, x, y, z)$.
 
-- **Task 2.1: The Metric Wrapper (`src/core/metric.py`)**
+- **Task 2.1: The Metric Wrapper (`src/core/metric.py`) [COMPLETED]**
   - Implement `MetricTensor(equinox.Module)`:
     - Input: $(t, x, y, z)$. Output: 10 scalars representing the upper triangle
       of $g_{\mu\nu}$.
     - Hard-code the signature: $g_{00} = -\exp(out_0)$, $g_{ii} = \exp(out_i)$,
       off-diagonals = $out_j$.
-- **Task 2.2: Automated Tensor Algebra (`src/core/tensors.py`)**
+- **Task 2.2: Automated Tensor Algebra (`src/core/tensors.py`) [COMPLETED]**
   - **Step A: Jacobian of the Metric.** Use `jax.jacfwd` to get
     $\partial_\gamma g_{\mu\nu}$.
   - **Step B: Inverse Metric.** Use `jax.lax.linalg.inv` (crucial for
@@ -275,7 +275,7 @@ $g_{\mu\nu}(t, x, y, z)$.
     $R_{\mu\nu} = \partial_\rho \Gamma^\rho_{\mu\nu} - \partial_\nu \Gamma^\rho_{\mu\rho} + \Gamma^\rho_{\mu\nu}\Gamma^\sigma_{\rho\sigma} - \Gamma^\sigma_{\mu\rho}\Gamma^\rho_{\nu\sigma}$.
     - _Note:_ This requires the Hessian of the metric. Use
       `jax.jacfwd(jax.jacrev(model))` for maximum stability.
-- **Task 2.3: Verification (The Schwarzschild Vacuum Test)**
+- **Task 2.3: Verification (The Schwarzschild Vacuum Test) [COMPLETED]**
   - Create `tests/unit/test_tensors.py`.
   - Define an analytic function for the Schwarzschild metric:
     $g_{00} = -(1-2M/r)$, $g_{rr} = (1-2M/r)^{-1}$, etc.
@@ -288,18 +288,18 @@ $g_{\mu\nu}(t, x, y, z)$.
 **Goal:** Map the learned metric to the Luminosity Distance $d_L(z)$ using
 `Diffrax`.
 
-- **Task 3.1: The Null Geodesic ODE (`src/physics/geodesics.py`)**
+- **Task 3.1: The Null Geodesic ODE (`src/physics/geodesics.py`) [COMPLETED]**
   - Define the system of first-order ODEs:
     1. $\frac{d x^\mu}{d\lambda} = k^\mu$
     2. $\frac{d k^\mu}{d\lambda} = -\Gamma^\mu_{\alpha\beta} k^\alpha k^\beta$
   - Constraint: Light follows null paths ($g_{\mu\nu} k^\mu k^\beta = 0$).
-- **Task 3.2: Differentiable Integration**
+- **Task 3.2: Differentiable Integration [COMPLETED]**
   - Use `diffrax.diffeqsolve` with `Tsit5()` (Runge-Kutta 5/4).
   - Implement the observer-to-source integration: Start at $t=now, \vec{x}=0$,
     integrate backwards in affine parameter $\lambda$ until the desired redshift
     $z$ is reached.
   - Calculate $d_L(z) = (1+z) r_{prop}$.
-- **Task 3.3: Verification (FLRW Distance Match)**
+- **Task 3.3: Verification (FLRW Distance Match) [COMPLETED]**
   - Set the metric network to a frozen FLRW state.
   - Run the ray-tracer to compute $d_L(z)$ for $z \in [0, 1.5]$.
   - **Success Criterion:** $d_L(z)$ must match the analytic FLRW integral
@@ -490,13 +490,13 @@ for shear.
     that is a materially stronger result than clamping it there. The
     expansion band follows only if $H_{mean}(t{=}1)$ is still outside it,
     which the outcome above shows it is. Time-symmetry breaking at init
-    (Task 4.20) is warranted only if the two together cannot escape the
+    (Task 4.21) is warranted only if the two together cannot escape the
     static basin.
   - **Success Criterion:** `l_sn` holds a reduced $\chi^2$ consistent with a
     genuine Pantheon+ fit while `l_sn_cover` stays at zero, and $\Omega_m$ is
     reported by the fit rather than clipped.
 
-- **Task 4.9: Accuracy-Normalised Best-Checkpoint Selection [SUPERSEDED by Task 4.23]**
+- **Task 4.9: Accuracy-Normalised Best-Checkpoint Selection [SUPERSEDED by Task 4.24]**
   - **Scope:** selection only. The training loss, its weights and the
     Augmented Lagrangian are unchanged. This task decides which step is saved
     as the best checkpoint, and therefore when the cycle-based stop rule
@@ -588,7 +588,7 @@ for shear.
     $S$, and its per-term breakdown states in accuracy units how far the
     geometry sits from the supernova data and from each physical condition.
 
-- **Task 4.10: Physical Constraints from Step Zero [FUTURE]**
+- **Task 4.10: Physical Constraints from Step Zero [COMPLETED]**
   - **Scope:** the five inequality constraints, which are the weak energy
     condition, the three CMB priors (expansion, isotropy, homogeneity) and the
     present-day expansion band (Task 4.17). This task sets their violation
@@ -824,9 +824,10 @@ for shear.
       Its edges are fixed by local measurements. Landing it last among the
       constraints shows what the supernovae and the physical conditions do
       to $H_{obs}$ without it.
-    - EFE sampling along the past light cone (Task 4.18) goes ahead if, in
-      the runs with Tasks 4.15 and 4.17, the residual or the energy
-      violation concentrates on the light cone outside the observer tier.
+    - EFE sampling along the past light cone (Task 4.18) is required. The
+      rerun with Task 4.15 measured 466 of its 1532 supernova sources
+      outside the box, where no field-equation or energy-condition point
+      has ever been drawn.
   - **Success Criterion:** every constraint carries force from step 0;
     $H_{obs}$ enters $[0.200, 0.267]$; the CMB shear and expansion fractions
     fall towards tolerance without any weight reaching `MAX_W`; `l_sn` holds
@@ -992,7 +993,7 @@ for shear.
   - **Success Criterion:** the three tests pass, and `l_sn` is computed from
     the area distance in training.
 
-- **Task 4.13: Collocation Sampling Around the Observer and at the CMB Boundary [FUTURE]**
+- **Task 4.13: Collocation Sampling Around the Observer and at the CMB Boundary [COMPLETED]**
   - **Goal:** the EFE residual and the energy conditions are checked densely
     where every supernova ray starts, and the CMB boundary terms are
     measured on enough points that their checks reflect the model and not
@@ -1139,7 +1140,7 @@ for shear.
     including the observer. What the supernovae then do to $H_{obs}$ and to
     the lapse profile is the run's result.
 
-- **Task 4.15: The Field Equations as a Constraint [FUTURE]**
+- **Task 4.15: The Field Equations as a Constraint [COMPLETED]**
   - **Goal:** a finished run satisfies the field equations to the selection
     score's tolerance, 1% of the local matter term, while the weighted
     residual keeps shaping the geometry during training.
@@ -1201,15 +1202,12 @@ for shear.
       equations. The weighted term, the constraint and the selection score
       then measure the same residual. Section 5.6 drops $\gamma$ from the
       residual.
-    - Starting state: $\lambda_0 = 0$, and $w_0$ by Task 4.10's rule, that
-      the violation early in training costs about 50:
-      $w_0 = 100 / \bar c^2$. With $\kappa\rho$ at the baryon floor,
-      $\bar c$ can reach about 100 early in a run, so $w_0$ is of order
-      $10^{-2}$ to 1, set from the first steps of a short run. The floor is
-      $w_0$ and the cap `MAX_W`, so the scheduler's $\times 5$ bumps at
-      stalled checks carry the weight up by four to six orders of
-      magnitude over several thousand steps. The constraint is soft through
-      the early exploration by construction and firm at the end.
+    - Starting state: $\lambda_0 = 0$ and $w_0 = 0.1$. The violation is of
+      order 10 by step 500, where $w_0$ costs about 5, a tenth of the
+      supernova term, so the supernova fit forms first while the field
+      equations are already pressed. The floor is $w_0$ and the cap
+      `MAX_W`, so the scheduler's $\times 5$ bumps at stalled checks carry
+      the weight up by up to five orders of magnitude.
     - `l_efe`, the mean violation, joins the loss terms in
       `training_metrics.csv`; penalty events go to the sidecar.
       `ConstraintStates` gains `efe`. The selection score's EFE term is
@@ -1328,21 +1326,38 @@ for shear.
     $[0.200, 0.267]$ and $f_{iso} \le 0.02$ there, with `l_sn` holding a
     genuine fit and `l_sn_cover` at zero.
 
-- **Task 4.18: EFE Sampling Along the Past Light Cone [FUTURE]**
+- **Task 4.18: EFE Sampling Along the Past Light Cone [FUTURE, required]**
   - **Goal:** the EFE residual and the energy conditions are checked on the
     same points of spacetime the supernova term uses.
   - **Problem:** the supernova distances depend on the metric along the
-    observer's past light cone. Task 4.13 covers the cone's apex with a
-    ball of fixed radius in coordinates. The cone itself lies wherever the
-    metric puts it, and beyond the ball it gets the box's coverage.
+    observer's past light cone. Every field-equation and energy-condition
+    point is drawn from the box $[-1, 1]^3$, 1 Gpc either side of the
+    observer, with Task 4.13's ball at the cone's apex. The ray tracer
+    evaluates the metric wherever a ray goes and never stops at the edge of
+    the box, so beyond it the cone gets no coverage at all.
+    - **Measured** (`scripts/light_cone_reach.py`): in the rerun's best
+      checkpoint (step 32,812), 466 of the 1532 supernova rays that reach
+      their source end outside the box, every one beyond $z = 0.5$ among
+      them, at a median $\max(|x|, |y|, |z|)$ of about 4 for $z > 0.5$.
+      Light leaves the box at a median $z$ of 0.19. The first run's best
+      checkpoint (step 7161) has 603 sources outside.
+    - The box and its 1 Gpc unit date from the first week of the project,
+      so every run so far has fitted about 30% of the supernovae through
+      metric that no physical condition constrains.
+  - **Why it is required:** a supernova fit that passes through
+    unconstrained metric says nothing about whether general relativity for
+    dust can produce it. Until this lands, no run's fit to the farther
+    supernovae can be read as a physical result.
   - **Change:** the ray tracer returns the positions along each traced
     ray, and a subset of them joins the EFE points of the same step. The
     positions enter as samples, with no gradient through them. Coverage
     then follows the cone out to the furthest supernova in the batch.
-  - **Success Criterion:** along the rays, $R_{\mu\nu} u^\mu u^\nu \ge 0$
-    and the EFE residual matches its level elsewhere in the box.
+  - **Success Criterion:** every point a supernova ray passes through, out
+    to its source, is sampled by the field-equation and energy-condition
+    points; along the rays, $R_{\mu\nu} u^\mu u^\nu \ge 0$ and the EFE
+    residual matches its level inside the box.
 
-- **Task 4.19: Selection Score Noise [SUPERSEDED by Task 4.23]**
+- **Task 4.19: Selection Score Noise [SUPERSEDED by Task 4.24]**
   - **Problem:** $S$ swings by two orders of magnitude between logged
     steps. The shear and contraction ratios divide by $H^2$, so the few CMB
     points where $H$ is near zero dominate the mean, and the 50 points are
@@ -1358,7 +1373,54 @@ for shear.
     between draws, so the best checkpoint reflects the model and not the
     draw.
 
-- **Task 4.20: Anisotropic Time-Symmetry Breaking at Init [FUTURE, conditional]**
+- **Task 4.20: Expansion Since the CMB Slice [FUTURE]**
+  - **Goal:** the slice $t = -4$, where the CMB constraints act, lies at the
+    redshift of last scattering, as the coordinates assume.
+  - **Problem:** $t = 5a - 4$ labels $t = -4$ as $a \approx 0$ under a
+    Friedmann expansion, with recombination just after it. The metric
+    chooses its own $a(t)$, and nothing in the loss bounds the expansion
+    since $t = -4$:
+    - the CMB constraints require the slice to be smooth, shear-free and
+      expanding, and say nothing about how much it expands afterwards;
+    - the observer normalisation (Task 4.11) fixes $a = 1$ today and leaves
+      $a(t{=}{-4})$ free;
+    - the supernovae constrain the metric along their own rays, to
+      $z \approx 2.3$.
+
+    In the rerun's best checkpoint (step 32,812) the mean scale factor at
+    the observer is 0.70 at $t = -4$, and light traced back from the
+    observer arrives from the slice at a median redshift of 0.36, from
+    $-0.4$ to 10.5 across the sky; in the first run's best checkpoint the
+    median is 0.9 (`scripts/light_cone_reach.py`).
+  - **Change:** a one-sided constraint on the redshift of light reaching
+    the observer from the slice, $z_{slice} \ge z_{min}$, joining the
+    Augmented Lagrangian set. Rays from the observer towards a fixed set of
+    sky directions are traced to $t = -4$, and the violation is the mean
+    over directions of $\max(0, \ln(1 + z_{min}) - \ln(1 + z_{slice}))$, in
+    logs because the redshift spans three decades. $z_{min} \approx 1000$,
+    with the value to settle in the design review.
+  - **Why after Task 4.18:** in the rerun the rays that reach $t = -4$ end
+    3–12 Gpc from the observer, far outside the box. Until the field
+    equations and the energy condition cover the past light cone, the
+    redshift along those rays comes from metric no physics constrains, and
+    a bound on it would be met there for free.
+  - **Open:**
+    - Precision: $1 + z = 1000$ needs $g_{ij} \sim a^2 \sim 10^{-6}$ at the
+      slice, in a float32 metric and ray tracer.
+    - Cost: rays to $t = -4$ per step, or at each adaptive check.
+    - A cheaper measure, the scale factor along the observer's worldline,
+      $a(t{=}{-4}) \le 1 / (1 + z_{min})$, needs no rays but only measures
+      the observer's own worldline; the redshift of light depends on its
+      path.
+  - **Tests:** an FLRW metric whose slice redshift exceeds $z_{min}$ scores
+    0; Minkowski scores $\ln(1 + z_{min})$.
+  - **Resumption:** a new constraint, so `ConstraintStates` and the `.meta`
+    gain its multiplier and scheduler state, restored on resume. Lands with
+    a fresh run.
+  - **Success Criterion:** at the best checkpoint, light from the slice
+    reaches the observer at $z \ge z_{min}$ in every traced direction.
+
+- **Task 4.21: Anisotropic Time-Symmetry Breaking at Init [FUTURE, conditional]**
   - **Problem:** Minkowski is maximally symmetric (10-parameter isometry
     group) and is therefore _not_ a neutral prior — it assumes perfect
     homogeneity, perfect isotropy and staticity simultaneously. SIREN
@@ -1369,12 +1431,12 @@ for shear.
     FLRW, since expansion rate, history, anisotropy and any convergence
     toward isotropy all remain learned. Explicitly **not** an FLRW
     background or FLRW pretraining — both would bake in the homogeneity and
-    isotropy this project exists to interrogate, and would make Task 4.21's
+    isotropy this project exists to interrogate, and would make Task 4.22's
     initialization-echo ablation unanswerable.
   - **Trigger:** the absolute density (Task 4.8) and the expansion band
     (Task 4.17) together cannot escape the static basin.
 
-- **Task 4.21: Inhomogeneity Seed & Frequency Ablation Suite [FUTURE]**
+- **Task 4.22: Inhomogeneity Seed & Frequency Ablation Suite [FUTURE]**
   - **Goal:** Rigorously verify that the discovered "Lumpyspace" geometry
     (anisotropic shear channels and localized curvature lumps) and the derived
     matter density ($\Omega_m \approx 0.23$) are genuine physical attractors
@@ -1400,23 +1462,23 @@ for shear.
       $l_{\text{shear}}$, $l_{\text{spatial}}$).
   - **Sequencing:** once a run gives a result that satisfies the physical
     conditions and the band, it confirms that result, before model
-    selection (Task 4.22).
+    selection (Task 4.23).
   - **Success Criterion:** The macroscopic geometry, expansion history, and
     Pantheon+ fit remain consistent across seeds, demonstrating that the
     lumpiness is an emergent physical necessity of inhomogeneous cosmology.
 
-- **Task 4.22: Model Selection & Final Synthesis [FUTURE]**
+- **Task 4.23: Model Selection & Final Synthesis [FUTURE]**
   - **Goal:** Statistically determine if the inhomogeneous model is superior to
     $\Lambda$CDM.
   - **Implementation:**
     - Compute the **AIC (Akaike Information Criterion)** and **BIC (Bayesian
       Information Criterion)** for both the PINN and a standard FLRW fit.
   - **Sequencing:** last. It compares the result the ablation confirms
-    (Task 4.21) with FLRW, so it follows every task that changes the fit.
+    (Task 4.22) with FLRW, so it follows every task that changes the fit.
   - **Success Criterion:** Final determination of whether the data statistically
     justifies a "lumpy" universe over a smooth one.
 
-- **Task 4.23: Data-Gated Best-Checkpoint Selection [COMPLETED]**
+- **Task 4.24: Data-Gated Best-Checkpoint Selection [COMPLETED]**
   - **Scope:** selection only. The training loss, its weights and the
     Augmented Lagrangian are unchanged.
   - **Problem:** the sum of accuracy-normalised terms (Task 4.9) is decided
