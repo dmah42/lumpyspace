@@ -30,6 +30,16 @@ It claims the GPU unless run with JAX_PLATFORMS=cpu.
      equation for dust.
 The table ends with the largest difference between f computed here and from
 get_efe_loss, which is zero up to rounding.
+3. Per bin, what supplies the expansion of the comoving matter in GR's
+   energy constraint for its 4-velocity u (Ellis's 1+3 form),
+     (2/3) theta^2 = 2 kappa rho + 2 (G_uu - kappa rho) + 2 sigma^2
+                     - 2 omega^2 - 3R,
+   with theta, sigma^2 and omega^2 the matter's expansion, shear and
+   vorticity, and 3R the curvature of its rest spaces, which this equation
+   defines. The expansion term on the left is the sum of matter, the
+   residual, shear, vorticity and negative curvature. Each column is that
+   term summed over the bin, as a share of the summed expansion term; the
+   shares add to 1. omega/H is the median vorticity over the expansion rate.
 """
 
 import argparse
@@ -75,14 +85,15 @@ GROUPS = {
 def point_residual(model: MetricNN, kappa_rho_0: jnp.ndarray, coords):
   """
   At one point: the residual G^mu_nu - kappa T^mu_nu over kappa rho, the
-  expansion rate, kappa rho, and get_efe_loss's violation and mean square
-  residual.
+  expansion rate, kappa rho, get_efe_loss's violation and mean square
+  residual, and the energy constraint's terms (see energy_terms).
   """
   g = model(coords)
   g_inv = jnp.linalg.inv(g)
   ricci = get_ricci_tensor(model, coords)
   r_scalar = jnp.einsum("mn,mn->", g_inv, ricci)
-  g_mixed = g_inv @ (ricci - 0.5 * r_scalar * g)
+  einstein = ricci - 0.5 * r_scalar * g
+  g_mixed = g_inv @ einstein
   kappa_rho = kappa_rho_0 / jnp.sqrt(
     jnp.maximum(comoving_spatial_det(g), 1e-24)
   )
@@ -90,12 +101,53 @@ def point_residual(model: MetricNN, kappa_rho_0: jnp.ndarray, coords):
   residual = g_mixed - kappa_rho * jnp.outer(u, g @ u)
   h_mean = comoving_kinematics(g, jax.jacfwd(lambda c: model(c))(coords)).h_mean
   residual_sq, violation, *_ = get_efe_loss(model, coords, kappa_rho_0)
+  energy = energy_terms(model, coords, g, g_inv, einstein, kappa_rho, u)
   return (
     residual / jnp.maximum(kappa_rho, KAPPA_RHO_FLOOR),
     h_mean,
     kappa_rho,
     violation,
     residual_sq,
+    energy,
+  )
+
+
+def energy_terms(model, coords, g, g_inv, einstein, kappa_rho, u):
+  """
+  The terms of GR's energy constraint for the comoving matter's 4-velocity u,
+    (2/3) theta^2 = 2 kappa rho + 2 (G_uu - kappa rho) + 2 sigma^2
+                    - 2 omega^2 - 3R,
+  where 3R, the curvature of the matter's rest spaces, is defined by the
+  equation, so the terms balance exactly. The vorticity is the projected
+  curl of u's covector, omega_ab = h_a^c h_b^d d_[c u_d], and
+  omega^2 = 1/2 omega_ab omega^ab.
+
+  Returns (expansion (2/3) theta^2, matter 2 kappa rho, residual
+  2 (G_uu - kappa rho), shear 2 sigma^2, vorticity -2 omega^2,
+  curvature -3R).
+  """
+  dg = jax.jacfwd(lambda c: model(c))(coords)
+  kinematics = comoving_kinematics(g, dg)
+  theta = 3.0 * kinematics.h_mean
+
+  def u_lower(c):
+    g_c = model(c)
+    return g_c @ comoving_four_velocity(g_c)
+
+  du = jax.jacfwd(u_lower)(coords)  # du[d, c] = d_c u_d
+  curl = 0.5 * (du.T - du)  # curl[c, d] = d_[c u_d]
+  projector = jnp.eye(4) + jnp.outer(u, g @ u)  # h^a_b = delta + u^a u_b
+  omega = projector.T @ curl @ projector
+  omega_sq = 0.5 * jnp.einsum("ab,cd,ac,bd->", omega, omega, g_inv, g_inv)
+
+  expansion = 2.0 / 3.0 * theta**2
+  matter = 2.0 * kappa_rho
+  residual = 2.0 * (u @ einstein @ u) - matter
+  shear = 2.0 * kinematics.sigma_sq
+  vorticity = -2.0 * omega_sq
+  curvature = expansion - matter - residual - shear - vorticity
+  return jnp.stack(
+    [expansion, matter, residual, shear, vorticity, curvature, omega_sq]
   )
 
 
@@ -163,11 +215,13 @@ def main() -> None:
     f"{'3H^2/kr':>9}"
   )
   worst = 0.0
+  energy_rows = []
   for lo, hi, key in zip(edges[:-1], edges[1:], keys, strict=True):
     coords = sample_cube(key, options.points, (float(lo), float(hi)))
-    residual, h_mean, kappa_rho, violation, residual_sq = evaluate(
+    residual, h_mean, kappa_rho, violation, residual_sq, energy = evaluate(
       model, kappa_rho_0, coords
     )
+    energy_rows.append((lo, hi, energy, h_mean))
     f = np.sqrt(np.mean(residual**2, axis=(1, 2)))
     f_loss = np.sqrt(np.maximum(residual_sq, 1e-24)) / np.maximum(
       kappa_rho, KAPPA_RHO_FLOOR
@@ -184,6 +238,22 @@ def main() -> None:
       f"{np.median(3 * h_mean**2 / kappa_rho):>9.3f}"
     )
   print(f"\n  Largest difference in f from get_efe_loss: {worst:.2e}")
+
+  # 3. The energy constraint's terms.
+  print("\n3. What supplies the expansion in the energy constraint")
+  print(
+    f"  {'t':>13}{'matter':>9}{'residual':>10}{'shear':>8}{'vort':>8}"
+    f"{'-3R':>8}{'omega/H':>9}"
+  )
+  for lo, hi, energy, h_mean in energy_rows:
+    sums = energy[:, :6].sum(axis=0)
+    shares = sums[1:] / sums[0]
+    omega_over_h = np.sqrt(energy[:, 6]) / np.maximum(np.abs(h_mean), 1e-12)
+    print(
+      f"  [{lo:5.2f},{hi:5.2f}]"
+      + "".join(f"{v:>{w}.3f}" for v, w in zip(shares, (9, 10, 8, 8, 8)))
+      + f"{np.median(omega_over_h):>9.3f}"
+    )
 
 
 if __name__ == "__main__":
