@@ -210,7 +210,7 @@ $\dot{H} \le -H^2$: the expansion of matter can only slow. Along the observer's
 line, $H$ rises almost the whole way, from about 2% of today's value at
 $t = -4$. Some of the fit is still leaning on the gap.
 
-**The CMB slice isn't at last scattering.** The CMB constraints are
+**The CMB slice isn't at "last scattering".** The CMB constraints are
 imposed at $t = -4$ as if it were the surface of last scattering, and the
 coordinates were laid out assuming it sits at $z \approx 1000$. But $H$ there
 is about 2% of today's value, and the mean scale factor at the observer only
@@ -265,9 +265,9 @@ range, if it never gets there.
 
 On the model at step 7401, the last the run produced, the old tracer gave
 $\chi^2/N = 0.49$ with some rays falling short; the corrected tracer gives 2.74,
-with every ray reaching its source. The network had fitted the supernovae through
-distances the tracer got wrong, so everything above came from a model shaped by
-those distances.
+with every ray reaching its source. The network had fitted the supernovae
+through distances the tracer got wrong, so everything above came from a model
+shaped by those distances.
 
 The void was an artefact of the method after all.
 
